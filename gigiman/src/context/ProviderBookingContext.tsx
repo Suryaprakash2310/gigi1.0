@@ -1,8 +1,13 @@
 import { socket } from "@/socket/socket";
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { stopBookingSound } from "@/utils/BookingSoundManager";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import apiClient from "@/api/client";
+import { AuthContext } from "./AuthContext";
+import { UserRole } from "@/utils/enums/CommonEnum";
+import { fetchActiveAssignment } from "@/api/soloBooking";
+import { updateActiveStatus } from "@/api/activeStatus";
+import { useOperationalAvailability } from "@/hooks/useOperationalAvailability";
 
 export interface IncomingBooking {
   id: string;
@@ -16,6 +21,7 @@ export interface IncomingBooking {
   teamMembers?: any[];
   teamId?: string;
   expiresAt?: number;
+  offerToken?: string;
   coordinates?: number[];
   isScheduled?: boolean;
   scheduleDateTime?: string;
@@ -36,7 +42,7 @@ interface ProviderBookingContextType {
   workingMode: boolean;
   setWorkingMode: (val: boolean) => void;
   addBookingRequest: (booking: IncomingBooking) => void;
-  removeBookingRequest: (bookingId: string) => void;
+  removeBookingRequest: (bookingId: string, offer?: IncomingBooking) => void;
 
   // For runtime updates// Runtime booking state
   otpVerified: boolean;
@@ -58,27 +64,69 @@ interface ProviderBookingContextType {
   >;
 
   activeBookingId: string | null;
+  assignmentVerified: boolean;
   setActiveBookingId: (id: string | null) => void;
   partRequest: any;
   setPartRequest: React.Dispatch<React.SetStateAction<any>>;
   partsCollected: boolean;
   setPartsCollected: React.Dispatch<React.SetStateAction<boolean>>;
-  resetBookingState: () => void;
+  resetBookingState: (matchingId?: string) => void;
+  reconcileAssignment: () => Promise<string | null | undefined>;
+  syncWorkingMode: (desired?: boolean) => Promise<void>;
+  operationalAvailability: ReturnType<typeof useOperationalAvailability>;
 }
 
 const ProviderBookingContext =
   createContext<ProviderBookingContextType | null>(null);
 
 export function ProviderBookingProvider({ children }: any) {
+  const { userRole, userToken, isLoading } = useContext(AuthContext);
   const [clientRequests, setClientRequests] = useState<IncomingBooking[]>([]);
   const [workingMode, setWorkingMode] = useState(false);
   const [pickupDetails, setPickupDetails] = useState<PickupDetails | null>(null);
   const [waitingApproval, setWaitingApproval] = useState(false);
   const [waitingServiceApproval, setWaitingServiceApproval] = useState(false);
   const [activeBookingId, _setActiveBookingId] = useState<string | null>(null);
+  const [assignmentVerified, setAssignmentVerified] = useState(false);
   const [_otpVerified, _setOtpVerified] = useState(false);
   const [partRequest, setPartRequest] = useState<any>(null);
   const [partsCollected, setPartsCollected] = useState(false);
+  const activeIdRef = useRef<string | null>(null);
+  const revision = useRef(0);
+  const requestedSnapshot = useRef(0);
+  const appliedSnapshot = useRef(0);
+  const session = useRef(userToken);
+  session.current = userToken;
+  const applyOnlineIntent = useCallback((online: boolean) => {
+    setWorkingMode(online);
+    if (!online) {
+      setClientRequests([]);
+      void stopBookingSound();
+    }
+  }, []);
+  const availabilityQueue = useRef(Promise.resolve());
+  const syncWorkingMode = useCallback((desired?: boolean) => {
+    const update = availabilityQueue.current.then(async () => {
+      if (!userToken || session.current !== userToken) return;
+      const providerId = await AsyncStorage.getItem("providerId");
+      if (!providerId || session.current !== userToken) return;
+      const key = `providerWorkingMode:${providerId}`;
+      const value = desired ?? ((await AsyncStorage.getItem(key)) === "true");
+      if (session.current !== userToken) return;
+      if (desired === undefined) applyOnlineIntent(value);
+      await updateActiveStatus(value, 5000);
+      if (session.current !== userToken || desired === undefined) return;
+      applyOnlineIntent(value);
+      await AsyncStorage.setItem(key, String(value));
+    });
+    availabilityQueue.current = update.catch(() => {});
+    return update;
+  }, [applyOnlineIntent, userToken]);
+  const operationalAvailability = useOperationalAvailability(
+    userRole === UserRole.SINGLE_EMPLOYEE ? userToken : null,
+    applyOnlineIntent,
+    syncWorkingMode,
+  );
 
   // Persistence Logic for OTP
   const setOtpVerified = async (val: boolean) => {
@@ -87,19 +135,92 @@ export function ProviderBookingProvider({ children }: any) {
   };
 
   // Persistence Logic for Booking ID
-  const setActiveBookingId = async (id: string | null) => {
+  const setActiveBookingId = useCallback(async (id: string | null) => {
+    if (activeIdRef.current === id) return;
+    revision.current++;
+    activeIdRef.current = id;
     _setActiveBookingId(id);
+    setAssignmentVerified(false);
     if (id) {
       await AsyncStorage.setItem("activeBookingId", id);
     } else {
-      await AsyncStorage.removeItem("activeBookingId");
-      await AsyncStorage.removeItem("otpVerified"); // Clear OTP when ID is cleared
       _setOtpVerified(false);
+      await AsyncStorage.multiRemove(["activeBookingId", "otpVerified"]);
     }
-  };
+  }, []);
+
+  const resetBookingState = useCallback((matchingId?: string) => {
+    revision.current++;
+    if (matchingId && activeIdRef.current !== matchingId) return;
+    if (activeIdRef.current) {
+      void setActiveBookingId(null).catch(() => {});
+    } else {
+      void AsyncStorage.multiRemove(["activeBookingId", "otpVerified"]).catch(() => {});
+    }
+    _setOtpVerified(false);
+    setPartRequest(null);
+    setWaitingApproval(false);
+    setWaitingServiceApproval(false);
+    setPickupDetails(null);
+    setPartsCollected(false);
+  }, [setActiveBookingId]);
+
+  // undefined means the server could not confirm the state.
+  const reconcileAssignment = useCallback(async () => {
+    if (!userToken || userRole !== UserRole.SINGLE_EMPLOYEE) return;
+    const startedAt = revision.current;
+    const snapshot = ++requestedSnapshot.current;
+    try {
+      const booking = await fetchActiveAssignment();
+      if (session.current !== userToken || startedAt !== revision.current || snapshot < appliedSnapshot.current) return;
+      appliedSnapshot.current = snapshot;
+      if (!booking) {
+        if (activeIdRef.current) {
+          resetBookingState(activeIdRef.current);
+        } else {
+          void AsyncStorage.multiRemove(["activeBookingId", "otpVerified"]).catch(() => {});
+        }
+        return null;
+      }
+      if (activeIdRef.current && activeIdRef.current !== booking._id) {
+        resetBookingState(activeIdRef.current);
+      }
+      void setActiveBookingId(booking._id).catch(() => {});
+      setAssignmentVerified(true);
+      const verified = booking.status?.toLowerCase() === "in_progress";
+      _setOtpVerified(verified);
+      void AsyncStorage.setItem("otpVerified", JSON.stringify(verified)).catch(() => {});
+      return booking._id;
+    } catch {
+      return undefined;
+    }
+  }, [resetBookingState, setActiveBookingId, userRole, userToken]);
+
+  useEffect(() => {
+    if (isLoading || userToken) return;
+    revision.current++;
+    resetBookingState();
+    setWorkingMode(false);
+    setClientRequests([]);
+  }, [isLoading, userToken, resetBookingState]);
 
   // Load from storage on mount — API is source of truth; AsyncStorage is offline fallback
   useEffect(() => {
+    if (!userToken || isLoading) return;
+    if (userRole === UserRole.SINGLE_EMPLOYEE) {
+      const startedAt = revision.current;
+      void (async () => {
+        const result = await reconcileAssignment();
+        if (result !== undefined || session.current !== userToken || startedAt !== revision.current) return;
+        const saved = await AsyncStorage.multiGet(["activeBookingId", "otpVerified"]);
+        const savedId = saved[0][1];
+        if (savedId && session.current === userToken && startedAt === revision.current) {
+          void setActiveBookingId(savedId).catch(() => {});
+          _setOtpVerified(saved[1][1] === "true");
+        }
+      })().catch(() => {});
+      return;
+    }
     const loadPersistedBooking = async () => {
       try {
         const [savedId, savedOtp] = await Promise.all([
@@ -108,7 +229,7 @@ export function ProviderBookingProvider({ children }: any) {
         ]);
 
         if (savedId) {
-          _setActiveBookingId(savedId);
+          await setActiveBookingId(savedId);
 
           // ✅ Verify booking status and otpVerified against live API rather than trusting stale cache
           try {
@@ -124,18 +245,14 @@ export function ProviderBookingProvider({ children }: any) {
               normalizedStatus === "canceled" ||
               normalizedStatus === "rejected"
             ) {
-              _setActiveBookingId(null);
-              await AsyncStorage.removeItem("activeBookingId");
-              await AsyncStorage.removeItem("otpVerified");
-              _setOtpVerified(false);
+              await setActiveBookingId(null);
 
               // Check backend for any other ongoing active booking
               try {
                 const activeRes = await apiClient.get<{ success: boolean; booking: any }>("/booking/active/servicer");
                 if (activeRes.data?.booking?._id) {
                   const activeId = activeRes.data.booking._id;
-                  _setActiveBookingId(activeId);
-                  await AsyncStorage.setItem("activeBookingId", activeId);
+                  await setActiveBookingId(activeId);
                   const isProgress = (activeRes.data.booking.status || "").toLowerCase() === "in_progress";
                   _setOtpVerified(isProgress);
                   await AsyncStorage.setItem("otpVerified", JSON.stringify(isProgress));
@@ -152,10 +269,7 @@ export function ProviderBookingProvider({ children }: any) {
             await AsyncStorage.setItem("otpVerified", JSON.stringify(realOtpVerified));
           } catch (apiErr: any) {
             if (apiErr?.response?.status === 404 || apiErr?.response?.status === 403) {
-              _setActiveBookingId(null);
-              await AsyncStorage.removeItem("activeBookingId");
-              await AsyncStorage.removeItem("otpVerified");
-              _setOtpVerified(false);
+              await setActiveBookingId(null);
               return;
             }
             // Network offline — fall back to cached value
@@ -173,8 +287,7 @@ export function ProviderBookingProvider({ children }: any) {
             const res = await apiClient.get<{ success: boolean; booking: any }>("/booking/active/servicer");
             if (res.data?.booking?._id) {
               const activeId = res.data.booking._id;
-              _setActiveBookingId(activeId);
-              await AsyncStorage.setItem("activeBookingId", activeId);
+              await setActiveBookingId(activeId);
               const isProgress = (res.data.booking.status || "").toLowerCase() === "in_progress";
               _setOtpVerified(isProgress);
               await AsyncStorage.setItem("otpVerified", JSON.stringify(isProgress));
@@ -188,28 +301,20 @@ export function ProviderBookingProvider({ children }: any) {
       }
     };
     loadPersistedBooking();
-  }, []);
-  const addBookingRequest = (booking: IncomingBooking) => {
+  }, [isLoading, userToken, userRole, reconcileAssignment, setActiveBookingId]);
+  const addBookingRequest = useCallback((booking: IncomingBooking) => {
     setClientRequests(prev => {
-      if (prev.some(r => r.id === booking.id)) return prev;
-      return [booking, ...prev];
+      const existing = prev.find(r => r.id === booking.id);
+      if (existing && (!booking.offerToken || existing.offerToken === booking.offerToken)) return prev;
+      return [booking, ...prev.filter(r => r.id !== booking.id)];
     });
-  };
+  }, []);
 
-  const removeBookingRequest = (bookingId: string) => {
+  const removeBookingRequest = useCallback((bookingId: string, offer?: IncomingBooking) => {
     setClientRequests(prev =>
-      prev.filter(r => r.id !== bookingId)
+      prev.filter(r => r.id !== bookingId || (!!offer && r !== offer))
     );
-  };
-  const resetBookingState = () => {
-    setActiveBookingId(null);
-    setOtpVerified(false);
-    setPartRequest(null);
-    setWaitingApproval(false);
-    setWaitingServiceApproval(false);
-    setPickupDetails(null);
-    setPartsCollected(false);
-  };
+  }, []);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -286,8 +391,12 @@ export function ProviderBookingProvider({ children }: any) {
         waitingServiceApproval,
         setWaitingServiceApproval,
         activeBookingId,
+        assignmentVerified,
         setActiveBookingId,
         resetBookingState,
+        reconcileAssignment,
+        syncWorkingMode,
+        operationalAvailability,
         setPartRequest,
         partRequest,
         partsCollected,

@@ -104,13 +104,14 @@ export interface BookingHistoryResponse {
 }
 
 export const ProfileAPI = {
-  async getProfile(token: string): Promise<EmployeeProfile> {
+  async getProfile(token: string, timeout?: number): Promise<EmployeeProfile> {
     const res = await apiClient.get<GetProfileResponse>(`/profile/getprofile?t=${Date.now()}`, {
       headers: { 
         Authorization: `Bearer ${token}`,
         'Cache-Control': 'no-cache',
         'Pragma': 'no-cache',
       },
+      ...(timeout !== undefined && { timeout }),
     });
     return res.data.employee;
   },

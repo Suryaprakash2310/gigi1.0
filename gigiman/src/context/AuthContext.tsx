@@ -1,9 +1,21 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useState, useEffect, createContext, ReactNode } from 'react';
-import { socket } from "@/socket/socket";
-import { UserRole } from '@/utils/enums/CommonEnum';
+import axios from 'axios';
+import { ProfileAPI } from '@/api/profile.api';
 import { getAuth, signOut } from '@react-native-firebase/auth';
 import { clearRegisteredPushToken } from '@/utils/notification.utils';
+
+async function clearStoredSession() {
+  await AsyncStorage.multiRemove([
+    'userToken', 'userRole', 'providerId', 'activeBookingId', 'otpVerified', 'token', 'employeeId',
+  ]);
+  await clearRegisteredPushToken();
+  try {
+    await signOut(getAuth());
+  } catch (error) {
+    console.error('Firebase signout error:', error);
+  }
+}
 
 // 👇 Define what data and functions are available in this context
 interface AuthContextType {
@@ -40,6 +52,19 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         const storedToken = await AsyncStorage.getItem('userToken');
         const storedRole = await AsyncStorage.getItem('userRole');
         if (storedToken && storedRole) {
+          try {
+            await ProfileAPI.getProfile(storedToken, 5_000);
+          } catch (error) {
+            const response = axios.isAxiosError<{ message?: string }>(error) ? error.response : undefined;
+            if (response?.status === 401 ||
+                (response?.status === 404 && response.data?.message === 'Employee not found')) {
+              console.warn('Stored provider session rejected by the backend. Sign in again.');
+              await clearStoredSession();
+              return;
+            }
+            console.warn('Could not validate the stored session. Restoring it for offline use.',
+              response?.status ?? (error instanceof Error ? error.message : 'Unknown error'));
+          }
           setUserToken(storedToken);
           setUserRole(storedRole);
         }
@@ -87,18 +112,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
   // Logout → Clear all session data so shared devices don't leak state
   const logout = async () => {
     try {
-      await signOut(getAuth()).catch((e) => console.error('Firebase signout error:', e));
-
-      await AsyncStorage.multiRemove([
-        'userToken',
-        'userRole',
-        'providerId',
-        'activeBookingId',
-        'otpVerified',
-        'token',
-        'employeeId',
-      ]);
-      await clearRegisteredPushToken();
+      await clearStoredSession();
       setUserToken(null);
       setUserRole(null);
     } catch (error) {

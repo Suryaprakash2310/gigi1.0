@@ -14,6 +14,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AppHeader from "../../components/AppHeader";
 import { WorkingModeToggle } from "./WorkingModeToggle";
+import ShiftAttendanceCard from "./ShiftAttendanceCard";
+import { availabilityReasons } from "@/api/operationalAvailability.api";
+import AppButton from "@/components/ui/AppButton";
 import { ClientRequestCard } from "./ClientRequestCard";
 import { theme } from "../../theme/theme";
 import { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
@@ -23,7 +26,9 @@ import { updateActiveStatus } from "@/api/activeStatus";
 import { AuthContext } from "@/context/AuthContext";
 import { UserRole } from "@/utils/enums/CommonEnum";
 import { TeamAssignModal } from "@/components/BottomSheets/TeamAssignEmployeeSheet";
-import { useProviderBooking } from "@/context/ProviderBookingContext";
+import { IncomingBooking, useProviderBooking } from "@/context/ProviderBookingContext";
+import apiClient from "@/api/client";
+import { offerResponsePayload } from "@/api/soloBooking";
 import { ProfileContext } from "@/context/ProfileContext";
 import { BookingHistoryContext } from "@/context/BookingHistoryContext";
 import { socket } from "@/socket/socket";
@@ -35,7 +40,7 @@ const { width } = Dimensions.get("window");
 export const EmpDashboard = () => {
   const navigation = useNavigation<TabNavProp>();
   const insets = useSafeAreaInsets();
-  const { userRole } = useContext(AuthContext);
+  const { userRole, userToken } = useContext(AuthContext);
   const { profile } = useContext(ProfileContext);
 
   const {
@@ -45,9 +50,22 @@ export const EmpDashboard = () => {
     removeBookingRequest,
     activeBookingId,
     setActiveBookingId,
+    reconcileAssignment,
+    syncWorkingMode,
+    operationalAvailability,
   } = useProviderBooking();
 
   const isTeam = userRole === UserRole.MULTI_EMPLOYEE;
+  const isSolo = userRole === UserRole.SINGLE_EMPLOYEE;
+  const { mode, availability, loading: availabilityLoading, pending: availabilityPending,
+    message: availabilityMessage, refresh: refreshAvailability, update: updateAvailability } = operationalAvailability;
+  const usesV2 = isSolo && mode === 'v2';
+  const legacyMode = !isSolo || mode === 'legacy';
+  const pendingOffer = useRef(false);
+  const changingAvailability = useRef(false);
+  const [offerPending, setOfferPending] = useState(false);
+  const current = useRef({ clientRequests, workingMode, activeBookingId, userToken });
+  current.current = { clientRequests, workingMode, activeBookingId, userToken };
 
   const [assignModalVisible, setAssignModalVisible] = useState(false);
   const [selectedJob, setSelectedJob] = useState<any>(null);
@@ -84,7 +102,8 @@ export const EmpDashboard = () => {
   useFocusEffect(
     useCallback(() => {
       refreshBookingHistoryRef.current?.();
-    }, [])
+      if (isSolo) void refreshAvailability();
+    }, [isSolo, refreshAvailability])
   );
 
   // Listen to socket cancellation/completion events to refresh stats in real-time
@@ -191,6 +210,23 @@ export const EmpDashboard = () => {
      WORKING MODE TOGGLE (PRODUCTION SAFE)
   ====================================================== */
   const handleWorkingModeToggle = async (value: boolean) => {
+    if (isSolo) {
+      if (changingAvailability.current || pendingOffer.current || availabilityLoading || availabilityPending) return;
+      if (usesV2) {
+        await updateAvailability(value);
+        return;
+      }
+      if (!legacyMode) return;
+      changingAvailability.current = true;
+      try {
+        await syncWorkingMode(value);
+      } catch {
+        Alert.alert("Working mode", "The server did not confirm the change. Try again when connected.");
+      } finally {
+        changingAvailability.current = false;
+      }
+      return;
+    }
     try {
       setWorkingMode(value);
       await updateActiveStatus(value);
@@ -237,16 +273,69 @@ export const EmpDashboard = () => {
 
   // 🔄 RESTORE FLOW: If app was killed and restarted, check for active booking
   useEffect(() => {
-    if (activeBookingId) {
+    if (!isSolo && activeBookingId) {
       navigateToBooking(activeBookingId);
     }
-  }, [activeBookingId]);
+  }, [activeBookingId, isSolo]);
+
+  const respondToOffer = async (offer: IncomingBooking, action: "accept" | "reject") => {
+    if (pendingOffer.current || changingAvailability.current) return;
+    const state = current.current;
+    if (!state.workingMode || state.activeBookingId || !state.clientRequests.includes(offer)) return;
+    if (!offer.expiresAt || offer.expiresAt <= Date.now()) {
+      removeBookingRequest(offer.id, offer);
+      Alert.alert("Offer expired", "This request is no longer available.");
+      return;
+    }
+    if (!socket.connected) {
+      Alert.alert("Connection lost", "Reconnect before responding to the offer.");
+      return;
+    }
+
+    pendingOffer.current = true;
+    setOfferPending(true);
+    try {
+      // Never buffer an offer action for delivery after a reconnect.
+      socket.volatile.emit(
+        action === "accept" ? "servicer-accept" : "servicer-reject",
+        offerResponsePayload(offer.id, offer.offerToken)
+      );
+      removeBookingRequest(offer.id, offer);
+      void stopBookingSound();
+
+      // The current socket contract does not acknowledge either action.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 700));
+        if (current.current.userToken !== state.userToken) return;
+        if (action === "accept") {
+          if (await reconcileAssignment() === offer.id || current.current.activeBookingId === offer.id) return;
+        } else {
+          try {
+            const { data } = await apiClient.get(`/booking/${encodeURIComponent(offer.id)}`, { timeout: 3000 });
+            if (data?.success && data.booking?.assignmentStatus &&
+                data.booking.assignmentStatus !== "OFFERED") return;
+          } catch (error: any) {
+            if ([403, 404].includes(error?.response?.status)) return;
+          }
+        }
+      }
+      if (current.current.userToken !== state.userToken) return;
+      Alert.alert(
+        action === "accept" ? "Acceptance not confirmed" : "Rejection not confirmed",
+        "The offer may have expired or the connection may have been interrupted. Booking status will refresh when you reconnect."
+      );
+    } finally {
+      pendingOffer.current = false;
+      setOfferPending(false);
+    }
+  };
 
   /* ======================================================
      ACCEPT / REJECT
   ====================================================== */
 
   const handleAccept = async (job: any) => {
+    if (isSolo) return respondToOffer(job, "accept");
     const targetBookingId = job?.id || job?._id || job?.bookingId;
     if (!targetBookingId) {
       console.warn("No booking ID found for job", job);
@@ -336,9 +425,38 @@ export const EmpDashboard = () => {
   const renderHeader = () => (
     <View style={styles.headerContainer}>
       <WorkingModeToggle
-        value={workingMode}
+        value={usesV2 ? availability?.onlineIntent === true : workingMode}
         onToggle={handleWorkingModeToggle}
+        disabled={isSolo && (availabilityLoading || availabilityPending ||
+          (!legacyMode && (!availability || operationalAvailability.needsReview)))}
+        label={legacyMode ? undefined : availability
+          ? `Online intent: ${availability.onlineIntent ? "ON" : "OFF"}`
+          : "Online intent unavailable"}
       />
+      {isSolo && (usesV2 || !legacyMode || !!availabilityMessage) && (
+        <View style={styles.summaryContainer}>
+          {(availabilityLoading || availabilityPending) && (
+            <ActivityIndicator color={theme.colors.primary} accessibilityLabel="Checking availability" />
+          )}
+          {availability && (
+            <>
+              <Text style={styles.greeting}>
+                Operational availability
+              </Text>
+              <Text>{operationalAvailability.stale ? "Not verified" : availability.effectiveAvailable ? "Available" : "Unavailable"}</Text>
+              {!operationalAvailability.stale && !availability.effectiveAvailable && availabilityReasons(availability).map(reason => (
+                <Text key={reason} style={styles.subGreeting}>{reason}</Text>
+              ))}
+              <Text style={styles.subGreeting}>Job dispatch does not yet use this availability status.</Text>
+            </>
+          )}
+          {availabilityMessage && <Text accessibilityLiveRegion="polite" style={styles.subGreeting}>{availabilityMessage}</Text>}
+          {(availabilityMessage || usesV2) && (
+            <AppButton title="Refresh availability" variant="text" disabled={availabilityLoading || availabilityPending}
+              onPress={() => void refreshAvailability()} />
+          )}
+        </View>
+      )}
 
       <View style={styles.summaryContainer}>
         <Text style={styles.greeting}>
@@ -371,7 +489,7 @@ export const EmpDashboard = () => {
               <Text style={styles.statLabel}>Active Jobs</Text>
             </View>
 
-            <View style={styles.statBox}>
+            {legacyMode && <View style={styles.statBox}>
               <View style={styles.statHeader}>
                 <Ionicons
                   name={workingMode ? "radio-button-on" : "radio-button-off"}
@@ -389,7 +507,7 @@ export const EmpDashboard = () => {
                 </Text>
               </View>
               <Text style={styles.statLabel}>Mode</Text>
-            </View>
+            </View>}
           </View>
 
           {/* Row 2: Today's Completion & Cancellation Counts */}
@@ -434,6 +552,7 @@ export const EmpDashboard = () => {
           </View>
         </View>
       </View>
+      {isSolo && <ShiftAttendanceCard onMyShifts={() => navigation.navigate("ShiftTab")} />}
     </View>
   );
 
@@ -449,61 +568,60 @@ export const EmpDashboard = () => {
         rightIcon="notifications-outline"
         onRightPress={() => navigation.navigate("NotificationScreen" as never)}
       />
-      {renderHeader()}
-
-      {!workingMode ? (
-        <View style={styles.offlineContainer}>
-          <View style={styles.offlineContent}>
-            <Text style={styles.offlineText}>You are Offline</Text>
-            <Text style={styles.offlineSubText}>
-              Switch to Working Mode to receive jobs
-            </Text>
+      <FlatList
+        data={workingMode && !loading ? clientRequests : []}
+        ListHeaderComponent={renderHeader()}
+        ListEmptyComponent={legacyMode && !workingMode ? (
+          <View style={styles.offlineContainer}>
+            <View style={styles.offlineContent}>
+              <Text style={styles.offlineText}>You are Offline</Text>
+              <Text style={styles.offlineSubText}>
+                Switch to Working Mode to receive jobs
+              </Text>
+            </View>
           </View>
-        </View>
-      ) : loading ? (
-        <View style={styles.loaderContainer}>
-          <ActivityIndicator size="large" color={theme.colors.primary} />
-        </View>
-      ) : (
-        <FlatList
-          data={clientRequests}
-          keyExtractor={(item) => item.id}
-          renderItem={({ item, index }) => (
-            <ClientRequestCard
-              data={{ ...item, cost: String(item.cost) }}
-              role={isTeam ? "team_owner" : "employee"}
-              index={index}
-              employeeCount={item.employeeCount}
-              teamMembers={
-                profile
-                  ? [
-                      ...(ownerAvailable ? [{ _id: profile._id, fullname: profile.fullname || profile.ownerName || profile.name || "Me (Owner)" }] : []),
-                      ...fetchedMembers,
-                    ]
-                  : fetchedMembers
-              }
-              onReject={() => handleReject(item.id)}
-              onAccept={() => handleAccept(item)}
-              onTeamAccept={({ leaderEmpId, helperEmpIds }) => {
-                const targetBookingId = item.id || (item as any)._id || (item as any).bookingId;
-                socket.emit("team-accept", {
-                  bookingId: targetBookingId,
-                  teamId: profile?._id || profile?.id,
-                  leaderEmpId,
-                  helperEmpIds,
-                });
-                setActiveBookingId(targetBookingId);
-                removeBookingRequest(targetBookingId);
-                stopBookingSound();
-                navigateToBooking(targetBookingId);
-              }}
-            />
-          )}
-          contentContainerStyle={{
-            paddingBottom: 80 + insets.bottom,
-          }}
-        />
-      )}
+        ) : loading ? (
+          <View style={styles.loaderContainer}>
+            <ActivityIndicator size="large" color={theme.colors.primary} />
+          </View>
+        ) : null}
+        keyExtractor={(item) => item.id}
+        renderItem={({ item, index }) => (
+          <ClientRequestCard
+            data={{ ...item, cost: String(item.cost) }}
+            role={isTeam ? "team_owner" : "employee"}
+            index={index}
+            employeeCount={item.employeeCount}
+            teamMembers={
+              profile
+                ? [
+                    ...(ownerAvailable ? [{ _id: profile._id, fullname: profile.fullname || profile.ownerName || profile.name || "Me (Owner)" }] : []),
+                    ...fetchedMembers,
+                  ]
+                : fetchedMembers
+            }
+            actionsDisabled={isSolo && offerPending}
+            onReject={() => isSolo ? respondToOffer(item, "reject") : handleReject(item.id)}
+            onAccept={() => handleAccept(item)}
+            onTeamAccept={({ leaderEmpId, helperEmpIds }) => {
+              const targetBookingId = item.id || (item as any)._id || (item as any).bookingId;
+              socket.emit("team-accept", {
+                bookingId: targetBookingId,
+                teamId: profile?._id || profile?.id,
+                leaderEmpId,
+                helperEmpIds,
+              });
+              setActiveBookingId(targetBookingId);
+              removeBookingRequest(targetBookingId);
+              stopBookingSound();
+              navigateToBooking(targetBookingId);
+            }}
+          />
+        )}
+        contentContainerStyle={{
+          paddingBottom: 80 + insets.bottom,
+        }}
+      />
 
       <TeamAssignModal
         visible={assignModalVisible}

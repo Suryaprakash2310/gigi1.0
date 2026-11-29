@@ -17,6 +17,7 @@ import {
   TouchableWithoutFeedback,
   Vibration,
   DeviceEventEmitter,
+  AppState,
   Animated,
   PanResponder,
   Modal,
@@ -35,6 +36,8 @@ import { BookingStackParamList } from '../../navigation/EmpBookingStack';
 import { AppStackParamList } from '../../navigation/EmployeeStack';
 import { socket } from '@/socket/socket';
 import apiClient from '@/api/client';
+import { isActiveAssignment, isTerminalBooking } from '@/api/soloBooking';
+import { UserRole } from '@/utils/enums/CommonEnum';
 import * as Location from 'expo-location';
 import { parseCoordinates, reverseGeocodeCoordinates } from '@/utils/location';
 import { createOrder, paymentSuccessApi } from '@/api/payment.api';
@@ -65,6 +68,8 @@ type BookingNavProp = NativeStackNavigationProp<
 export const EmpBookingScreen = () => {
   const navigation = useNavigation<BookingNavProp>();
   const route = useRoute<BookingRouteProp>();
+  const { userRole } = useContext(AuthContext);
+  const isSolo = userRole === UserRole.SINGLE_EMPLOYEE;
 
   const {
     otpVerified,
@@ -85,7 +90,10 @@ export const EmpBookingScreen = () => {
   } = useProviderBooking();
 
   // 🔄 Route param takes priority, falls back to active booking from context/storage
-  const bookingId = route.params?.bookingId || activeBookingId;
+  const bookingId = isSolo ? activeBookingId : route.params?.bookingId || activeBookingId;
+  const currentBookingId = useRef(bookingId);
+  currentBookingId.current = bookingId;
+  const hydrationRequest = useRef(0);
 
   // ✅ State
   const [otp, setOtp] = useState('');
@@ -122,7 +130,7 @@ export const EmpBookingScreen = () => {
       });
 
       Alert.alert("Success", "Payment completed");
-      resetBookingState();
+      resetBookingState(isSolo ? bookingId ?? undefined : undefined);
       navigation.replace("BookingCompleted");
 
     } catch (err: any) {
@@ -166,7 +174,7 @@ export const EmpBookingScreen = () => {
       });
 
       Alert.alert("Success", "Order completed successfully");
-      resetBookingState();
+      resetBookingState(isSolo ? bookingId ?? undefined : undefined);
       navigation.replace("BookingCompleted");
 
     } catch (err: any) {
@@ -246,12 +254,20 @@ export const EmpBookingScreen = () => {
      only a cache of last-known state.
   ====================================================== */
   const hydrateFromApi = async (id: string, retries = 3): Promise<void> => {
+    const request = ++hydrationRequest.current;
+    const isCurrent = () => !isSolo || (currentBookingId.current === id && request === hydrationRequest.current);
     try {
       // ── 1. Fetch booking ──────────────────────────────
-      const res = await apiClient.get<{ booking?: any }>(`/booking/${id}`);
+      const res = await apiClient.get<{ booking?: any }>(`/booking/${id}`, isSolo ? { timeout: 5000 } : undefined);
       const jobPayload = res.data?.booking ?? (res.data as any)?.data?.booking ?? (res.data as any)?.data ?? res.data;
       const status: string = jobPayload?.status ?? "";
       const normalizedStatus = status.toLowerCase();
+      if (!isCurrent()) return;
+      if (isSolo && (isTerminalBooking(status) || !isActiveAssignment(jobPayload))) {
+        resetBookingState(id);
+        setJob(null);
+        return;
+      }
 
       // 🔍 Reverse geocode if address is "current_location" or coordinates
       const parsedCoords = parseCoordinates(jobPayload) || (jobPayload?.address ? parseCoordinates(jobPayload.address) : null);
@@ -281,6 +297,7 @@ export const EmpBookingScreen = () => {
         }
       }
 
+      if (!isCurrent()) return;
       setJob(jobPayload);
 
       // Shared status constants — single source of truth for comparisons
@@ -294,10 +311,12 @@ export const EmpBookingScreen = () => {
         AsyncStorage.getItem(`@trip_started_${id}`),
         AsyncStorage.getItem(`@has_arrived_${id}`),
       ]);
+      if (!isCurrent()) return;
 
       if (
         savedHasArrived === "true" ||
         normalizedStatus === "arrived" ||
+        normalizedStatus === "provider_arrived" ||
         jobPayload?.hasArrived ||
         jobPayload?.servicerStatus === "arrived"
       ) {
@@ -306,6 +325,7 @@ export const EmpBookingScreen = () => {
       } else if (
         savedTripStarted === "true" ||
         normalizedStatus === "on_the_way" ||
+        normalizedStatus === "provider_on_the_way" ||
         normalizedStatus === "trip_started" ||
         jobPayload?.tripStarted ||
         jobPayload?.servicerStatus === "on_the_way"
@@ -378,6 +398,7 @@ export const EmpBookingScreen = () => {
       // ── 2. Fetch part-request ─────────────────────────
       try {
         const request: any = await fetchPartRequestById(id);
+        if (!isCurrent()) return;
 
         if (request) {
           setPartRequest(request);
@@ -415,6 +436,14 @@ export const EmpBookingScreen = () => {
         // Part request may not exist yet — not an error
       }
     } catch (err: any) {
+      if (!isCurrent()) return;
+      if (isSolo) {
+        if ([403, 404].includes(err?.response?.status)) {
+          resetBookingState(id);
+          setJob(null);
+        }
+        return;
+      }
       if (err?.response?.status === 403 && retries > 0) {
         // Socket acceptance event may still be persisting to DB on the server
         await new Promise((res) => setTimeout(res, 600));
@@ -436,12 +465,21 @@ export const EmpBookingScreen = () => {
         Alert.alert("Error", "Failed to load booking details");
       }
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   };
 
   // 🔄 Authoritative Booking ID Recovery & Hydration
   useEffect(() => {
+    if (isSolo) {
+      setJob(null);
+      setTripStarted(false);
+      setHasArrived(false);
+      setOtp("");
+      setLoading(!!activeBookingId);
+      if (activeBookingId) void hydrateFromApi(activeBookingId);
+      return;
+    }
     let isMounted = true;
 
     const resolveAndHydrate = async () => {
@@ -516,7 +554,7 @@ export const EmpBookingScreen = () => {
     return () => {
       isMounted = false;
     };
-  }, [route.params?.bookingId, activeBookingId]);
+  }, [isSolo, isSolo ? undefined : route.params?.bookingId, activeBookingId]);
 
   // Re-run whenever the socket reconnects (catches all missed events)
   useEffect(() => {
@@ -525,8 +563,15 @@ export const EmpBookingScreen = () => {
         hydrateFromApi(bookingId);
       }
     });
-    return () => sub.remove();
-  }, [bookingId]);
+    const appState = isSolo ? AppState.addEventListener("change", state => {
+      if (state === "active" && bookingId) void hydrateFromApi(bookingId);
+    }) : undefined;
+    return () => {
+      sub.remove();
+      appState?.remove();
+      hydrationRequest.current++;
+    };
+  }, [bookingId, isSolo]);
 
 
 
@@ -570,10 +615,10 @@ export const EmpBookingScreen = () => {
 
   // 🚀 Set active booking when entering screen to enable restoration
   useEffect(() => {
-    if (bookingId && activeBookingId !== bookingId) {
+    if (!isSolo && bookingId && activeBookingId !== bookingId) {
       setActiveBookingId(bookingId);
     }
-  }, [bookingId]);
+  }, [bookingId, isSolo]);
 
   useEffect(() => {
     const onServiceApproved = ({ bookingId: id, service, totalPrice }: any) => {
@@ -949,11 +994,12 @@ export const EmpBookingScreen = () => {
       // 3. REST API verification
       apiClient.post("/booking/otp/start/verify", { bookingId, otp })
         .then(async (res) => {
+          if (isSolo && currentBookingId.current !== bookingId) return;
           if (res && res.data && (res.data.success || res.status === 200)) {
             setIsVerifyingOtp(false);
             setOtpVerified(true);
             if (bookingId) {
-              await setActiveBookingId(bookingId);
+              if (!isSolo) await setActiveBookingId(bookingId);
               hydrateFromApi(bookingId);
             }
           }
@@ -976,6 +1022,7 @@ export const EmpBookingScreen = () => {
     const onOtpSuccess = async (payload: any) => {
       // 🔒 Guard: only grant access if the success is for THIS booking
       const incomingId = payload?.bookingId ?? payload?._id ?? payload?.booking?._id;
+      if (isSolo && (!bookingId || currentBookingId.current !== bookingId || !incomingId)) return;
       if (incomingId && incomingId !== bookingId) {
         return;
       }
@@ -984,7 +1031,7 @@ export const EmpBookingScreen = () => {
       setOtpVerified(true); // 🔥 IMPORTANT (don't forget this)
 
       if (bookingId) {
-        await setActiveBookingId(bookingId);
+        if (!isSolo) await setActiveBookingId(bookingId);
         await AsyncStorage.removeItem(`@trip_started_${bookingId}`).catch(() => {});
         await AsyncStorage.removeItem(`@has_arrived_${bookingId}`).catch(() => {});
         hydrateFromApi(bookingId);
@@ -999,8 +1046,9 @@ export const EmpBookingScreen = () => {
 
     const onBookingCompleted = (payload: any) => {
       const incomingId = payload?.bookingId ?? payload?._id;
+      if (isSolo && (!bookingId || !incomingId)) return;
       if (incomingId && incomingId !== bookingId) return;
-      resetBookingState();
+      resetBookingState(isSolo ? bookingId ?? undefined : undefined);
       navigation.replace("BookingCompleted");
     };
 
@@ -1025,7 +1073,7 @@ export const EmpBookingScreen = () => {
     };
 
     // Robust listeners across potential backend event names
-    socket.on("booking-confirmed", onBookingConfirmed);
+    if (!isSolo) socket.on("booking-confirmed", onBookingConfirmed);
     socket.on("otp-success", onOtpSuccess);
     socket.on("start-otp-success", onOtpSuccess);
     socket.on("verify-start-otp-success", onOtpSuccess);
@@ -1060,7 +1108,7 @@ export const EmpBookingScreen = () => {
       socket.off("booking-completed", onBookingCompleted);
       socket.off("payment-success", onPaymentSuccess);
     };
-  }, [bookingId]);
+  }, [bookingId, isSolo]);
   useEffect(() => {
     const onReadyForPickup = (payload: any) => {
       // 🔒 HARD GUARD
@@ -1140,15 +1188,24 @@ export const EmpBookingScreen = () => {
           <View style={styles.noBookingIconCircle}>
             <Ionicons name="calendar-outline" size={48} color={theme.colors.primary} />
           </View>
-          <Text style={styles.noBookingTitle}>No Active Booking</Text>
+          <Text style={styles.noBookingTitle}>{bookingId ? "Booking details unavailable" : "No Active Booking"}</Text>
           <Text style={styles.noBookingSubtitle}>
-            You don't have any bookings at the moment. New requests will appear here once assigned to you.
+            {bookingId
+              ? "Reconnect and try again to load your booking."
+              : "You don't have any bookings at the moment. New requests will appear here once assigned to you."}
           </Text>
           <TouchableOpacity
             style={styles.refreshButton}
-            onPress={() => (navigation.getParent() as any)?.navigate("Home") || navigation.navigate("Home" as any)}
+            onPress={() => {
+              if (bookingId) {
+                setLoading(true);
+                void hydrateFromApi(bookingId);
+              } else {
+                navigation.getParent()?.navigate("Home");
+              }
+            }}
           >
-            <Text style={styles.refreshButtonText}>Go to Dashboard</Text>
+            <Text style={styles.refreshButtonText}>{bookingId ? "Try Again" : "Go to Dashboard"}</Text>
           </TouchableOpacity>
         </View>
       </View>

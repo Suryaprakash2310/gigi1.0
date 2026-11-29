@@ -1,5 +1,6 @@
 import { useContext, useEffect, useRef } from "react";
 import { AppState } from "react-native";
+import * as Notifications from "expo-notifications";
 import { socket } from "@/socket/socket";
 import { useProviderBooking } from "@/context/ProviderBookingContext";
 import { UserRole } from "@/utils/enums/CommonEnum";
@@ -9,6 +10,7 @@ import { AppStackParamList } from "@/navigation/EmployeeStack";
 import { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { playBookingSound, stopBookingSound } from "@/utils/BookingSoundManager";
 import { parseCoordinates } from "@/utils/location";
+import { createOfferTracker, getOfferDeadline, isTerminalBooking } from "@/api/soloBooking";
 
 type TabNavProp = BottomTabNavigationProp<AppStackParamList, "BookingStack">;
 
@@ -18,14 +20,86 @@ export default function BookingSocketListener() {
         removeBookingRequest,
         workingMode,
         setActiveBookingId,
+        activeBookingId,
+        assignmentVerified,
+        reconcileAssignment,
+        resetBookingState,
     } = useProviderBooking();
     const navigation = useNavigation<TabNavProp>();
-    const { userRole } = useContext(AuthContext);
+    const { userRole, userToken } = useContext(AuthContext);
 
     // ✅ Keep refs in sync so socket handlers always read latest values
     //    without needing to re-subscribe on every workingMode/userRole change.
     const workingModeRef = useRef(workingMode);
     const userRoleRef = useRef(userRole);
+    const solo = userRole === UserRole.SINGLE_EMPLOYEE;
+    const openedBooking = useRef<string | null>(null);
+
+    useEffect(() => {
+        if (!activeBookingId) openedBooking.current = null;
+        if (!solo || !assignmentVerified || !activeBookingId || openedBooking.current === activeBookingId) return;
+        openedBooking.current = activeBookingId;
+        (navigation as any).navigate("EmployeeTabs", {
+            screen: "BookingStack",
+            params: { screen: "Booking", params: { bookingId: activeBookingId } },
+        });
+    }, [activeBookingId, assignmentVerified, navigation, solo]);
+
+    useEffect(() => {
+        if (!solo || !activeBookingId) return;
+        // Admin cancellation is not broadcast to the provider in the current backend.
+        const interval = setInterval(() => {
+            if (AppState.currentState === "active") void reconcileAssignment();
+        }, 15_000);
+        return () => clearInterval(interval);
+    }, [activeBookingId, reconcileAssignment, solo]);
+
+    useEffect(() => {
+        if (!solo || !userToken) return;
+
+        const reconcile = () => { void reconcileAssignment(); };
+        const onConnect = reconcile;
+        const cancel = (payload: { bookingId?: string }) => {
+            if (!payload?.bookingId) return;
+            const id = String(payload.bookingId);
+            removeBookingRequest(id);
+            resetBookingState(id);
+            void stopBookingSound();
+        };
+        const onNotification = (notification: { data?: { bookingId?: string; status?: string }; title?: string }) => {
+            if (notification?.data?.bookingId &&
+                (isTerminalBooking(notification.data.status) || notification.title === "Booking Cancelled")) reconcile();
+        };
+        const onNotificationTap = (response: Notifications.NotificationResponse) => {
+            if (response.notification.request.content.data?.bookingId) {
+                Notifications.clearLastNotificationResponse();
+                reconcile();
+            }
+        };
+        const appState = AppState.addEventListener("change", state => {
+            if (state === "active") reconcile();
+        });
+        const response = Notifications.addNotificationResponseReceivedListener(onNotificationTap);
+        const lastResponse = Notifications.getLastNotificationResponse();
+        if (lastResponse) onNotificationTap(lastResponse);
+
+        socket.on("connect", onConnect);
+        socket.on("booking-confirmed", reconcile);
+        socket.on("booking-cancelled", cancel);
+        socket.on("booking-status-updated", reconcile);
+        socket.on("notification", onNotification);
+        if (socket.connected) onConnect();
+
+        return () => {
+            appState.remove();
+            response.remove();
+            socket.off("connect", onConnect);
+            socket.off("booking-confirmed", reconcile);
+            socket.off("booking-cancelled", cancel);
+            socket.off("booking-status-updated", reconcile);
+            socket.off("notification", onNotification);
+        };
+    }, [solo, userToken, reconcileAssignment, resetBookingState, removeBookingRequest]);
 
     useEffect(() => { workingModeRef.current = workingMode; }, [workingMode]);
     useEffect(() => { userRoleRef.current = userRole; }, [userRole]);
@@ -35,14 +109,21 @@ export default function BookingSocketListener() {
        Registered once — reads live values via refs.
      ====================================================== */
     useEffect(() => {
+        const registerOffer = createOfferTracker();
         const handleNewBooking = async (payload: any) => {
             if (!workingModeRef.current) return;   // ✅ always fresh
             if (!payload || !payload.bookingId) return;
+            if (payload.offerToken != null &&
+                (typeof payload.offerToken !== "string" || !payload.offerToken)) return;
+            const id = String(payload.bookingId);
+            const offerToken = typeof payload.offerToken === "string" ? payload.offerToken : undefined;
+            const expiresAt = getOfferDeadline({ ...payload, offerToken });
+            if (!expiresAt || !registerOffer(id, expiresAt, offerToken)) return;
 
             const coords = parseCoordinates(payload);
 
             addBookingRequest({
-                id: payload.bookingId,
+                id,
                 name: payload.user?.name,
                 work: payload.service,
                 serviceCategoryName: payload.service,
@@ -53,7 +134,8 @@ export default function BookingSocketListener() {
                 isScheduled: payload.isScheduled,
                 scheduleDateTime: payload.scheduleDateTime,
                 createdAt: payload.createdAt,
-                expiresAt: Date.now() + 50000,
+                expiresAt,
+                offerToken,
             });
 
             await playBookingSound();
@@ -93,6 +175,7 @@ export default function BookingSocketListener() {
         };
 
         const handleBookingConfirmed = async (payload: any) => {
+            if (userRoleRef.current === UserRole.SINGLE_EMPLOYEE) return;
             const bookingId = payload?.booking?._id || payload?.bookingId;
             if (!bookingId) return;
 
@@ -126,13 +209,17 @@ export default function BookingSocketListener() {
             socket.off("team-booking-request", handleTeamBooking);
             socket.off("booking-confirmed", handleBookingConfirmed);
         };
-    }, []); // ✅ Empty deps — registered once, refs keep values current
+    }, [userToken]);
 
     /* ======================================================
        LEADER OTP READY
     ====================================================== */
     useEffect(() => {
         const onLeaderOtpReady = async ({ bookingId }: any) => {
+            if (userRoleRef.current === UserRole.SINGLE_EMPLOYEE) {
+                void reconcileAssignment();
+                return;
+            }
             await stopBookingSound();
 
             try {
@@ -156,7 +243,7 @@ export default function BookingSocketListener() {
         return () => {
             socket.off("leader-otp-ready", onLeaderOtpReady);
         };
-    }, []);
+    }, [reconcileAssignment]);
 
     /* ======================================================
        APP STATE — Stop sound when app goes to background

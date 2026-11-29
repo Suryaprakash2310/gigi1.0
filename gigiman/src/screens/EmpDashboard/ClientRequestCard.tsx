@@ -49,6 +49,7 @@ interface ClientRequestCardProps {
   // common
   onAccept?: () => void;
   onReject?: () => void;
+  actionsDisabled?: boolean;
 
   // team owner only
   teamMembers?: TeamMember[];
@@ -66,6 +67,7 @@ export const ClientRequestCard: React.FC<ClientRequestCardProps> = ({
   role = 'employee',
   onAccept,
   onReject,
+  actionsDisabled = false,
   teamMembers = [],
   employeeCount = 1,
   onTeamAccept,
@@ -482,6 +484,7 @@ export const ClientRequestCard: React.FC<ClientRequestCardProps> = ({
           activeOpacity={0.7}
           style={styles.rejectBtn}
           onPress={onReject}
+          disabled={actionsDisabled}
         >
           <Ionicons name="close-circle-outline" size={18} color="#DC2626" />
           <Text style={styles.rejectBtnText}>Reject</Text>
@@ -489,7 +492,7 @@ export const ClientRequestCard: React.FC<ClientRequestCardProps> = ({
 
         <TouchableOpacity
           activeOpacity={0.8}
-          disabled={expired}
+          disabled={expired || actionsDisabled}
           style={[
             styles.acceptBtn,
             expired && styles.acceptBtnDisabled,

@@ -8,11 +8,15 @@ const { width } = Dimensions.get('window');
 interface WorkingModeToggleProps {
   value: boolean;                 // ✅ controlled
   onToggle: (value: boolean) => void;
+  disabled?: boolean;
+  label?: string;
 }
 
 export const WorkingModeToggle: React.FC<WorkingModeToggleProps> = ({
   value,
   onToggle,
+  disabled = false,
+  label,
 }) => {
   const animation = useRef(new Animated.Value(value ? 1 : 0)).current;
 
@@ -35,7 +39,8 @@ export const WorkingModeToggle: React.FC<WorkingModeToggleProps> = ({
   });
 
   return (
-    <TouchableOpacity activeOpacity={0.8} onPress={() => onToggle(!value)}>
+    <TouchableOpacity activeOpacity={0.8} onPress={() => onToggle(!value)} disabled={disabled}
+      accessibilityRole="switch" accessibilityState={{ checked: value, disabled }}>
       <View style={[styles.wrapper, { borderColor: value ? theme.colors.text : '#A89F9A' }]}>
         <View style={styles.labelContainer}>
           <Ionicons
@@ -44,7 +49,7 @@ export const WorkingModeToggle: React.FC<WorkingModeToggleProps> = ({
             color={value ? theme.colors.text : '#999'}
           />
           <Text style={[styles.label, { color: value ? theme.colors.text : '#777' }]}>
-            {value ? 'Working Mode: ON' : 'Working Mode: OFF'}
+            {label ?? (value ? 'Working Mode: ON' : 'Working Mode: OFF')}
           </Text>
         </View>
 

@@ -5,14 +5,17 @@ import { useSocket } from '../socket/SocketProvider';
 import { useNotificationStore } from '../store/notification.store';
 import { AuthContext } from '../context/AuthContext';
 import { registerPushTokenWithBackend, syncTokenWithBackend } from '../utils/notification.utils';
+import { useProviderBooking } from '../context/ProviderBookingContext';
+import { UserRole } from '../utils/enums/CommonEnum';
+import { isTerminalBooking } from '../api/soloBooking';
 
 export const NotificationListener: React.FC = () => {
   const socket = useSocket();
   const { userToken, userRole } = useContext(AuthContext);
   const { fetchNotifications, handleNewRealtimeNotification } = useNotificationStore();
+  const { reconcileAssignment } = useProviderBooking();
 
   const notificationListener = useRef<Notifications.Subscription | null>(null);
-  const responseListener = useRef<Notifications.Subscription | null>(null);
   const tokenRefreshListener = useRef<Notifications.Subscription | null>(null);
 
   // 1. FCM Token Registration on Authentication
@@ -69,6 +72,10 @@ export const NotificationListener: React.FC = () => {
     notificationListener.current = Notifications.addNotificationReceivedListener((notification) => {
       const data = notification.request.content.data;
       if (data) {
+        if (userRole === UserRole.SINGLE_EMPLOYEE && data.bookingId &&
+            (isTerminalBooking(data.status) || notification.request.content.title === 'Booking Cancelled')) {
+          void reconcileAssignment();
+        }
         handleNewRealtimeNotification({
           _id: String((data as any).notificationId || Date.now()),
           title: notification.request.content.title || 'New Notification',
@@ -80,23 +87,12 @@ export const NotificationListener: React.FC = () => {
       }
     });
 
-    // Triggered when a user taps on or interacts with a push notification
-    responseListener.current = Notifications.addNotificationResponseReceivedListener((response) => {
-      const data = response.notification.request.content.data;
-      if (data?.bookingId) {
-        // Handle booking tap
-      }
-    });
-
     return () => {
       if (notificationListener.current) {
         notificationListener.current.remove();
       }
-      if (responseListener.current) {
-        responseListener.current.remove();
-      }
     };
-  }, [userToken, handleNewRealtimeNotification]);
+  }, [userToken, userRole, handleNewRealtimeNotification, reconcileAssignment]);
 
   // 4. Socket new notification listener
   useEffect(() => {

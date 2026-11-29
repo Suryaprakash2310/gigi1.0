@@ -16,7 +16,6 @@ export const SocketProvider = ({ children }: any) => {
     }
 
     socket.auth = { token: userToken };
-    socket.connect();
 
     // ✅ Shared registration logic — runs on first connect AND every reconnect
     const registerProvider = async () => {
@@ -42,13 +41,11 @@ export const SocketProvider = ({ children }: any) => {
       }
     };
 
+    let connectedOnce = false;
     const onConnect = () => {
-      registerProvider(); // 🔥 Register on first connect
-    };
-
-    const onReconnect = () => {
-      registerProvider(); // 🔥 Re-register on every reconnect
-      DeviceEventEmitter.emit("socket:reconnected");
+      void registerProvider().catch(() => {});
+      if (connectedOnce) DeviceEventEmitter.emit("socket:reconnected");
+      connectedOnce = true;
     };
 
     const onDisconnect = (reason: string) => {
@@ -60,13 +57,12 @@ export const SocketProvider = ({ children }: any) => {
     };
 
     socket.on("connect", onConnect);
-    socket.on("reconnect", onReconnect);
     socket.on("disconnect", onDisconnect);
     socket.on("connect_error", onError);
+    socket.connect();
 
     return () => {
       socket.off("connect", onConnect);
-      socket.off("reconnect", onReconnect);
       socket.off("disconnect", onDisconnect);
       socket.off("connect_error", onError);
       socket.disconnect();

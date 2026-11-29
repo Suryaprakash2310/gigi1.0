@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useContext } from 'react';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Platform } from 'react-native';
@@ -15,7 +15,9 @@ import { TeamEmployeeScreen } from '@/screens/team/TeamDashboardScreen';
 import PocketStack from './PocketStack';
 import EmpProfileStack from './EmpProfileStack';
 import CommissionStack from './CommissionStack';
-import ShiftManagementScreen from '../screens/profile/ShiftManagementScreen';
+import ShiftEntryScreen from '../screens/profile/MyShiftsScreen';
+import { AuthContext } from '@/context/AuthContext';
+import { UserRole } from '@/utils/enums/CommonEnum';
 
 export type AppStackParamList = {
   Home: undefined;
@@ -33,6 +35,7 @@ const Tab = createBottomTabNavigator<AppStackParamList>();
 
 export default function AppStack() {
   const insets = useSafeAreaInsets();
+  const { userRole } = useContext(AuthContext);
   return (
     <Tab.Navigator id={undefined}
       screenOptions={({ route }) => ({
@@ -82,9 +85,9 @@ export default function AppStack() {
       <Tab.Screen name="Home" component={EmpDashboard} />
       <Tab.Screen
         name="ShiftTab"
-        component={ShiftManagementScreen}
+        component={ShiftEntryScreen}
         options={{
-          tabBarLabel: "Shifts",
+          tabBarLabel: userRole === UserRole.SINGLE_EMPLOYEE ? "My Shifts" : "Shifts",
         }}
       />
       {/* <Tab.Screen name="Home" component={EmpDashboard} /> */}
