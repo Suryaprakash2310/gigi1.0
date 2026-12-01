@@ -67,7 +67,7 @@ function harness() {
   };
   const applyIntent = value => intents.push(value);
   const syncLegacy = async () => { legacy.push('restore'); };
-  const { useOperationalAvailability } = load('src/hooks/useOperationalAvailability.ts', {
+  const { useOperationalAvailability: renderAvailability } = load('src/hooks/useOperationalAvailability.ts', {
     react,
     'react-native': { AppState },
     '@/socket/socket': { socket },
@@ -109,7 +109,7 @@ function harness() {
     },
     render() {
       cursor = 0;
-      const result = useOperationalAvailability(session, applyIntent, syncLegacy);
+      const result = renderAvailability(session, applyIntent, syncLegacy);
       effects.splice(0).forEach(run => run());
       return result;
     },
@@ -146,6 +146,22 @@ test('adjacent reservations use a single refresh and preserve online intent', as
   assert.deepEqual(h.reads, [100, 200]);
   assert.deepEqual(h.intents, [true, true]);
   assert.equal(h.timers.size, 1);
+});
+
+test('confirmed reservation cancellation discards an older availability snapshot without writing intent', async () => {
+  const h = await ready();
+  let resolveOld;
+  h.response(new Promise(resolve => { resolveOld = resolve; }));
+  const oldRead = h.render().refresh();
+  h.response({ ...confirmed, currentReservationId: null, effectiveAvailable: false });
+  const afterCancellation = h.render().refreshAfterReservationChange();
+  resolveOld({ ...confirmed, onlineIntent: false });
+  await oldRead;
+  await afterCancellation;
+  assert.equal(h.render().availability.currentReservationId, null);
+  assert.deepEqual(h.intents, [true, true]);
+  assert.deepEqual(h.legacy, []);
+  h.unmount();
 });
 
 test('transport connect waits for server presence and does not write online intent', async () => {

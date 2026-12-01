@@ -8,6 +8,7 @@ import AppHeader from '@/components/AppHeader';
 import AppButton from '@/components/ui/AppButton';
 import { Card } from '@/components/ui/Card';
 import { AuthContext } from '@/context/AuthContext';
+import { useProviderBooking } from '@/context/ProviderBookingContext';
 import { useShiftAttendance } from '@/hooks/useShiftAttendance';
 import AttendanceDetails from '@/components/AttendanceDetails';
 import { socket } from '@/socket/socket';
@@ -17,7 +18,7 @@ import {
   describeShiftError, shiftReservationsApi, ShiftOccurrence, ShiftReservation, ShiftWindow,
 } from '@/api/shiftReservations.api';
 import {
-  cancellationClosed, durationLabel, istDate, shiftDateLabel, shiftMinutes,
+  attendanceTimeLabel, cancellationClosed, cancellationCutoff, durationLabel, istDate, shiftDateLabel, shiftMinutes,
   shiftTimeLabel, summarizeReservations, windowDates,
 } from '@/utils/shiftReservations';
 import ShiftManagementScreen from './ShiftManagementScreen';
@@ -27,9 +28,9 @@ type ShiftAction = { kind: 'reserve'; shift: ShiftOccurrence } | { kind: 'cancel
 const kinds = { REGULAR: 'Regular', SPECIAL: 'Special', FESTIVAL: 'Festival' };
 
 export default function ShiftEntryScreen({ navigation }: { navigation: { canGoBack(): boolean; goBack(): void } }) {
-  const { userRole } = useContext(AuthContext);
+  const { userRole, userToken } = useContext(AuthContext);
   return userRole === UserRole.SINGLE_EMPLOYEE
-    ? <MyShiftsScreen navigation={navigation} />
+    ? <MyShiftsScreen key={userToken} navigation={navigation} />
     : <ShiftManagementScreen navigation={navigation} />;
 }
 
@@ -37,7 +38,8 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
   const [tab, setTab] = useState<'available' | 'reserved'>('available');
   const [selectedDate, setSelectedDate] = useState<string>();
   const [snapshot, setSnapshot] = useState<Snapshot>();
-  const attendance = useShiftAttendance(!!snapshot && tab === 'reserved');
+  const attendance = useShiftAttendance(!!snapshot);
+  const { operationalAvailability: { refreshAfterReservationChange } } = useProviderBooking();
   const [disabled, setDisabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
@@ -49,9 +51,23 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
   const request = useRef(0);
   const focused = useRef(false);
   const inFlight = useRef<Promise<Snapshot | null> | null>(null);
+  const mounted = useRef(true);
+  const [, setCutoffClock] = useState(0);
+
+  useEffect(() => {
+    const now = Date.now();
+    const cutoff = Math.min(...(snapshot?.reservations ?? [])
+      .filter(item => item.status === 'RESERVED')
+      .map(item => cancellationCutoff(item.startsAt))
+      .filter(value => value >= now));
+    if (!Number.isFinite(cutoff)) return;
+    const timer = setTimeout(() => setCutoffClock(Date.now()), Math.min(cutoff - now + 1, 2_147_483_647));
+    return () => clearTimeout(timer);
+  });
 
   const refresh = useCallback((force = false): Promise<Snapshot | null> => {
     if (!focused.current) return Promise.resolve(null);
+    if (!force && submitting.current) return inFlight.current ?? Promise.resolve(null);
     if (!force && inFlight.current) return inFlight.current;
     const current = ++request.current;
     setLoading(true);
@@ -103,9 +119,13 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
     };
   }, [refresh]));
 
-  useEffect(() => () => {
-    request.current++;
-    inFlight.current = null;
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      request.current++;
+      inFlight.current = null;
+    };
   }, []);
 
   const reload = async () => {
@@ -129,9 +149,11 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
     submitting.current = true;
     setPending(id);
     setFeedback(undefined);
+    const refreshAfterCancellation = () => Promise.all([attendance.refresh(true), refreshAfterReservationChange()]);
     try {
       if (reserve) {
         const reservation = await shiftReservationsApi.reserve(id);
+        if (!mounted.current) return;
         setSnapshot(previous => previous && ({
           ...previous,
           shifts: previous.shifts.filter(shift => shift._id !== id),
@@ -140,17 +162,22 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
         setFeedback('Shift reserved. View it in My Reservations.');
       } else {
         const cancelled = await shiftReservationsApi.cancel(id);
+        if (!mounted.current) return;
         setSnapshot(previous => previous && ({
           ...previous,
           reservations: previous.reservations.map(item => item._id === id ? { ...item, ...cancelled } : item),
         }));
         setFeedback('Reservation cancelled.');
+        await Promise.all([refresh(true), refreshAfterCancellation()]);
+        return;
       }
       await refresh(true);
     } catch (cause) {
+      if (!mounted.current) return;
       const failure = describeShiftError(cause);
       if (failure.uncertain) {
         const latest = await refresh(true);
+        if (!mounted.current) return;
         const confirmed = latest?.reservations.some(item => reserve
           ? item.occurrenceId === id && item.status === 'RESERVED'
           : item._id === id && item.status === 'CANCELLED');
@@ -158,6 +185,7 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
         setFeedback(confirmed
           ? reserve ? 'The server confirmed your reservation.' : 'The server confirmed your cancellation.'
           : 'The server did not confirm the request. Refresh My Reservations before trying again.');
+        if (confirmed && !reserve) await refreshAfterCancellation();
       } else {
         setFeedback(!reserve && !failure.disabled && !failure.blocked
           ? `${failure.message} Your reservation stays in place unless the server confirms cancellation.`
@@ -166,7 +194,7 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
       }
     } finally {
       submitting.current = false;
-      setPending(undefined);
+      if (mounted.current) setPending(undefined);
     }
   };
 
@@ -282,15 +310,18 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
                   const reserved = reservation.status === 'RESERVED';
                   const record = reserved ? attendanceById.get(reservation._id) : undefined;
                   const closed = cancellationClosed(reservation.startsAt);
+                  const cutoff = closed ? null : new Date(cancellationCutoff(reservation.startsAt)).toISOString();
+                  const attendanceBlocksCancellation = !!record?.checkedInAt || attendance.records.some(item =>
+                    item.status === 'CHECKED_IN' || item.status === 'ON_BREAK');
                   return (
                     <Card key={reservation._id} style={styles.card}>
                       <Text style={styles.status}>{reserved ? 'Reserved' : 'Cancelled'}</Text>
                       <ShiftDetails shift={reservation.occurrence} startsAt={reservation.startsAt} endsAt={reservation.endsAt} />
                       {record && <AttendanceDetails record={record} />}
-                      {reserved && <Text style={styles.body}>{closed
-                        ? 'Cancellation closed two hours before the shift started.'
-                        : 'Cancellation closes two hours before the start and requires verification of customer commitments.'}</Text>}
-                      {reserved && !closed && (
+                      {reserved && <Text style={styles.body}>{cutoff
+                        ? `Cancellation closes at ${attendanceTimeLabel(cutoff)} on ${shiftDateLabel(istDate(cutoff))} (two hours before the start). ${attendanceBlocksCancellation ? 'Attendance prevents cancellation.' : 'The server checks customer commitments.'}`
+                        : 'Cancellation closed two hours before the shift started.'}</Text>}
+                      {reserved && !closed && !attendanceBlocksCancellation && (
                         <AppButton title="Request cancellation" variant="outline" disabled={busy}
                           loading={pending === reservation._id} onPress={() => confirm({ kind: 'cancel', reservation })} />
                       )}

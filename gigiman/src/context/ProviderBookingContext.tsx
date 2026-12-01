@@ -1,11 +1,11 @@
-import { socket } from "@/socket/socket";
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { stopBookingSound } from "@/utils/BookingSoundManager";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import apiClient from "@/api/client";
 import { AuthContext } from "./AuthContext";
 import { UserRole } from "@/utils/enums/CommonEnum";
-import { fetchActiveAssignment } from "@/api/soloBooking";
+import { createRecoveredOfferDeadline, createRecoveryRead, fetchActiveAssignment, fetchRecoverableOffer, isLegacyOfferOpen } from "@/api/soloBooking";
+import { parseCoordinates } from "@/utils/location";
 import { updateActiveStatus } from "@/api/activeStatus";
 import { useOperationalAvailability } from "@/hooks/useOperationalAvailability";
 
@@ -22,6 +22,7 @@ export interface IncomingBooking {
   teamId?: string;
   expiresAt?: number;
   offerToken?: string;
+  recovered?: boolean;
   coordinates?: number[];
   isScheduled?: boolean;
   scheduleDateTime?: string;
@@ -71,7 +72,7 @@ interface ProviderBookingContextType {
   partsCollected: boolean;
   setPartsCollected: React.Dispatch<React.SetStateAction<boolean>>;
   resetBookingState: (matchingId?: string) => void;
-  reconcileAssignment: () => Promise<string | null | undefined>;
+  refreshBookingRecovery: () => Promise<{ offer: IncomingBooking | null | undefined; assignment: string | null | undefined } | undefined>;
   syncWorkingMode: (desired?: boolean) => Promise<void>;
   operationalAvailability: ReturnType<typeof useOperationalAvailability>;
 }
@@ -82,6 +83,8 @@ const ProviderBookingContext =
 export function ProviderBookingProvider({ children }: any) {
   const { userRole, userToken, isLoading } = useContext(AuthContext);
   const [clientRequests, setClientRequests] = useState<IncomingBooking[]>([]);
+  const requestsRef = useRef(clientRequests);
+  requestsRef.current = clientRequests;
   const [workingMode, setWorkingMode] = useState(false);
   const [pickupDetails, setPickupDetails] = useState<PickupDetails | null>(null);
   const [waitingApproval, setWaitingApproval] = useState(false);
@@ -93,14 +96,17 @@ export function ProviderBookingProvider({ children }: any) {
   const [partsCollected, setPartsCollected] = useState(false);
   const activeIdRef = useRef<string | null>(null);
   const revision = useRef(0);
-  const requestedSnapshot = useRef(0);
   const appliedSnapshot = useRef(0);
+  const recovery = useRef<ReturnType<typeof createRecoveryRead<{
+    offer: IncomingBooking | null | undefined;
+    assignment: string | null | undefined;
+  }>> | null>(null);
   const session = useRef(userToken);
   session.current = userToken;
   const applyOnlineIntent = useCallback((online: boolean) => {
     setWorkingMode(online);
     if (!online) {
-      setClientRequests([]);
+      setClientRequests(previous => previous.filter(offer => offer.recovered));
       void stopBookingSound();
     }
   }, []);
@@ -150,8 +156,8 @@ export function ProviderBookingProvider({ children }: any) {
   }, []);
 
   const resetBookingState = useCallback((matchingId?: string) => {
-    revision.current++;
     if (matchingId && activeIdRef.current !== matchingId) return;
+    revision.current++;
     if (activeIdRef.current) {
       void setActiveBookingId(null).catch(() => {});
     } else {
@@ -166,14 +172,12 @@ export function ProviderBookingProvider({ children }: any) {
   }, [setActiveBookingId]);
 
   // undefined means the server could not confirm the state.
-  const reconcileAssignment = useCallback(async () => {
-    if (!userToken || userRole !== UserRole.SINGLE_EMPLOYEE) return;
+  const reconcileAssignment = useCallback(async (isCurrent: () => boolean, signal: AbortSignal) => {
     const startedAt = revision.current;
-    const snapshot = ++requestedSnapshot.current;
     try {
-      const booking = await fetchActiveAssignment();
-      if (session.current !== userToken || startedAt !== revision.current || snapshot < appliedSnapshot.current) return;
-      appliedSnapshot.current = snapshot;
+      const booking = await fetchActiveAssignment(signal);
+      if (!isCurrent() || startedAt !== revision.current) return;
+      appliedSnapshot.current++;
       if (!booking) {
         if (activeIdRef.current) {
           resetBookingState(activeIdRef.current);
@@ -194,7 +198,67 @@ export function ProviderBookingProvider({ children }: any) {
     } catch {
       return undefined;
     }
-  }, [resetBookingState, setActiveBookingId, userRole, userToken]);
+  }, [resetBookingState, setActiveBookingId]);
+
+  const refreshBookingRecovery = useCallback(() =>
+    recovery.current?.refresh() ?? Promise.resolve(undefined), []);
+
+  useEffect(() => {
+    if (isLoading || !userToken || userRole !== UserRole.SINGLE_EMPLOYEE) return;
+    const controller = new AbortController();
+    const offerDeadline = createRecoveredOfferDeadline();
+    const reads = createRecoveryRead(async isCurrent => {
+      const current = () => isCurrent() && session.current === userToken;
+      let payload: Awaited<ReturnType<typeof fetchRecoverableOffer>> | undefined;
+      try {
+        payload = await fetchRecoverableOffer(controller.signal);
+      } catch {
+        // An unavailable endpoint or interrupted read leaves the last offer until its deadline.
+      }
+      if (!current()) return;
+      const assignment = await reconcileAssignment(current, controller.signal);
+      if (!current()) return;
+      const legacyOffer = requestsRef.current.find(item => !item.recovered);
+      if (legacyOffer && (assignment === legacyOffer.id ||
+          await isLegacyOfferOpen(legacyOffer.id, controller.signal) === false) && current()) {
+        setClientRequests(previous => previous.filter(item => item !== legacyOffer));
+      }
+      if (!current()) return;
+      if (payload === undefined && !assignment) return { offer: undefined, assignment };
+      const coords = payload ? parseCoordinates(payload.address) : null;
+      const expiresAt = payload ? offerDeadline(payload) : null;
+      const offer: IncomingBooking | null = payload && expiresAt !== null && !activeIdRef.current ? {
+        id: payload.bookingId,
+        name: "",
+        work: payload.service,
+        serviceCategoryName: payload.service,
+        address: payload.address,
+        cost: payload.totalPrice,
+        employeeCount: payload.employeeCount,
+        createdAt: payload.createdAt,
+        isScheduled: payload.isScheduled,
+        scheduleDateTime: payload.scheduleDateTime,
+        coordinates: coords ? [coords.longitude, coords.latitude] : undefined,
+        expiresAt,
+        offerToken: payload.offerToken,
+        recovered: true,
+      } : null;
+      setClientRequests(previous => {
+        const existing = previous.find(item => item.recovered);
+        if (existing?.id === offer?.id && existing?.offerToken === offer?.offerToken &&
+            existing?.expiresAt === offer?.expiresAt) return previous;
+        const legacy = previous.filter(item => !item.recovered && item.id !== offer?.id);
+        return offer ? [offer, ...legacy] : legacy;
+      });
+      return { offer, assignment };
+    });
+    recovery.current = reads;
+    return () => {
+      recovery.current = null;
+      reads.stop();
+      controller.abort();
+    };
+  }, [isLoading, reconcileAssignment, userRole, userToken]);
 
   useEffect(() => {
     if (isLoading || userToken) return;
@@ -209,12 +273,13 @@ export function ProviderBookingProvider({ children }: any) {
     if (!userToken || isLoading) return;
     if (userRole === UserRole.SINGLE_EMPLOYEE) {
       const startedAt = revision.current;
+      const applied = appliedSnapshot.current;
       void (async () => {
-        const result = await reconcileAssignment();
+        const result = (await refreshBookingRecovery())?.assignment;
         if (result !== undefined || session.current !== userToken || startedAt !== revision.current) return;
         const saved = await AsyncStorage.multiGet(["activeBookingId", "otpVerified"]);
         const savedId = saved[0][1];
-        if (savedId && session.current === userToken && startedAt === revision.current) {
+        if (savedId && session.current === userToken && startedAt === revision.current && applied === appliedSnapshot.current) {
           void setActiveBookingId(savedId).catch(() => {});
           _setOtpVerified(saved[1][1] === "true");
         }
@@ -301,7 +366,7 @@ export function ProviderBookingProvider({ children }: any) {
       }
     };
     loadPersistedBooking();
-  }, [isLoading, userToken, userRole, reconcileAssignment, setActiveBookingId]);
+  }, [isLoading, userToken, userRole, refreshBookingRecovery, setActiveBookingId]);
   const addBookingRequest = useCallback((booking: IncomingBooking) => {
     setClientRequests(prev => {
       const existing = prev.find(r => r.id === booking.id);
@@ -394,7 +459,7 @@ export function ProviderBookingProvider({ children }: any) {
         assignmentVerified,
         setActiveBookingId,
         resetBookingState,
-        reconcileAssignment,
+        refreshBookingRecovery,
         syncWorkingMode,
         operationalAvailability,
         setPartRequest,

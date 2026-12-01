@@ -85,6 +85,7 @@ export const EmpBookingScreen = () => {
     activeBookingId,
     setActiveBookingId,
     resetBookingState,
+    refreshBookingRecovery,
     partsCollected,
     setPartsCollected,
   } = useProviderBooking();
@@ -94,6 +95,11 @@ export const EmpBookingScreen = () => {
   const currentBookingId = useRef(bookingId);
   currentBookingId.current = bookingId;
   const hydrationRequest = useRef(0);
+  const otpRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => {
+    otpRequest.current?.abort();
+    otpRequest.current = null;
+  }, [bookingId]);
 
   // ✅ State
   const [otp, setOtp] = useState('');
@@ -264,8 +270,7 @@ export const EmpBookingScreen = () => {
       const normalizedStatus = status.toLowerCase();
       if (!isCurrent()) return;
       if (isSolo && (isTerminalBooking(status) || !isActiveAssignment(jobPayload))) {
-        resetBookingState(id);
-        setJob(null);
+        void refreshBookingRecovery();
         return;
       }
 
@@ -439,8 +444,7 @@ export const EmpBookingScreen = () => {
       if (!isCurrent()) return;
       if (isSolo) {
         if ([403, 404].includes(err?.response?.status)) {
-          resetBookingState(id);
-          setJob(null);
+          void refreshBookingRecovery();
         }
         return;
       }
@@ -476,6 +480,7 @@ export const EmpBookingScreen = () => {
       setTripStarted(false);
       setHasArrived(false);
       setOtp("");
+      setIsVerifyingOtp(false);
       setLoading(!!activeBookingId);
       if (activeBookingId) void hydrateFromApi(activeBookingId);
       return;
@@ -972,6 +977,43 @@ export const EmpBookingScreen = () => {
       return;
     }
 
+    if (isSolo) {
+      if (otpRequest.current) return;
+      const operation = new AbortController();
+      otpRequest.current = operation;
+      setIsVerifyingOtp(true);
+      try {
+        const response = await apiClient.post("/booking/otp/start/verify", { bookingId, otp }, {
+          timeout: 8000, signal: operation.signal,
+        });
+        if (operation.signal.aborted || currentBookingId.current !== bookingId) return;
+        if (!response.data?.success) throw new Error("Work start could not be confirmed.");
+        setOtpVerified(true);
+        void refreshBookingRecovery();
+        void hydrateFromApi(bookingId);
+      } catch (error: any) {
+        if (operation.signal.aborted || currentBookingId.current !== bookingId) return;
+        const status = error?.response?.status;
+        const message = error?.response?.data?.message;
+        const capacityConflict = status === 409 && /capacity|protected/i.test(message ?? "");
+        Alert.alert(capacityConflict ? "Capacity conflict" : "Work start not confirmed",
+          message || "Check the booking status and try again.");
+        if (!status || status >= 500 || status === 409) {
+          void refreshBookingRecovery().then(state => {
+            if (state?.assignment === bookingId && currentBookingId.current === bookingId) {
+              void hydrateFromApi(bookingId);
+            }
+          });
+        }
+      } finally {
+        if (otpRequest.current === operation) {
+          otpRequest.current = null;
+          setIsVerifyingOtp(false);
+        }
+      }
+      return;
+    }
+
     try {
       setIsVerifyingOtp(true);
 
@@ -1019,11 +1061,16 @@ export const EmpBookingScreen = () => {
   };
 
   useEffect(() => {
+    let checkingCompletion = false;
     const onOtpSuccess = async (payload: any) => {
       // 🔒 Guard: only grant access if the success is for THIS booking
       const incomingId = payload?.bookingId ?? payload?._id ?? payload?.booking?._id;
       if (isSolo && (!bookingId || currentBookingId.current !== bookingId || !incomingId)) return;
       if (incomingId && incomingId !== bookingId) {
+        return;
+      }
+      if (isSolo && bookingId) {
+        void hydrateFromApi(bookingId);
         return;
       }
 
@@ -1039,16 +1086,35 @@ export const EmpBookingScreen = () => {
     };
 
     const onOtpFailed = (payload?: any) => {
+      if (isSolo) return;
       setIsVerifyingOtp(false);
       const msg = payload?.message || (typeof payload === 'string' ? payload : "Invalid OTP. Please check and try again.");
       Alert.alert("Invalid OTP", msg);
     };
 
-    const onBookingCompleted = (payload: any) => {
+    const onBookingCompleted = async (payload: any) => {
       const incomingId = payload?.bookingId ?? payload?._id;
       if (isSolo && (!bookingId || !incomingId)) return;
       if (incomingId && incomingId !== bookingId) return;
-      resetBookingState(isSolo ? bookingId ?? undefined : undefined);
+      if (isSolo && bookingId) {
+        if (checkingCompletion) return;
+        checkingCompletion = true;
+        try {
+          const { data } = await apiClient.get(`/booking/${encodeURIComponent(bookingId)}`, { timeout: 5000 });
+          if (currentBookingId.current !== bookingId || data?.booking?.status?.toLowerCase() !== "completed") return;
+          const state = await refreshBookingRecovery();
+          if (state?.assignment === null && navigation.isFocused() &&
+              (!currentBookingId.current || currentBookingId.current === bookingId)) {
+            navigation.replace("BookingCompleted");
+          }
+        } catch {
+          void refreshBookingRecovery();
+        } finally {
+          checkingCompletion = false;
+        }
+        return;
+      }
+      resetBookingState();
       navigation.replace("BookingCompleted");
     };
 
@@ -1108,7 +1174,7 @@ export const EmpBookingScreen = () => {
       socket.off("booking-completed", onBookingCompleted);
       socket.off("payment-success", onPaymentSuccess);
     };
-  }, [bookingId, isSolo]);
+  }, [bookingId, isSolo, navigation, refreshBookingRecovery, resetBookingState, setActiveBookingId]);
   useEffect(() => {
     const onReadyForPickup = (payload: any) => {
       // 🔒 HARD GUARD
@@ -1171,7 +1237,7 @@ export const EmpBookingScreen = () => {
     setPartsFilled(true);
   };
 
-  if (loading) {
+  if (loading || (isSolo && bookingId && job && job._id !== bookingId)) {
     return (
       <View style={styles.loaderContainer}>
         <ActivityIndicator size="large" color={theme.colors.primary} />
@@ -1539,7 +1605,7 @@ export const EmpBookingScreen = () => {
                       </View>
                       <View style={{ marginLeft: 14 }}>
                         <Text style={styles.modernTripStartTitle}>Start Trip</Text>
-                        <Text style={styles.modernTripStartSubtitle}>I'm on my way to the customer</Text>
+                        <Text style={styles.modernTripStartSubtitle}>I&apos;m on my way to the customer</Text>
                       </View>
                     </TouchableOpacity>
                   )}

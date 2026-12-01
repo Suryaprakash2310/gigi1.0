@@ -126,6 +126,11 @@ export function useOperationalAvailability(
     setStale(true);
   }, []);
 
+  const refreshAfterReservationChange = useCallback(() => {
+    invalidate();
+    return refresh(false, true);
+  }, [invalidate, refresh]);
+
   useEffect(() => {
     modeRef.current = 'unknown';
     setMode('unknown');
@@ -265,5 +270,5 @@ export function useOperationalAvailability(
     }
   };
 
-  return { mode, availability, loading, pending, message, needsReview, stale, refresh, update, setWindows };
+  return { mode, availability, loading, pending, message, needsReview, stale, refresh, refreshAfterReservationChange, update, setWindows };
 }

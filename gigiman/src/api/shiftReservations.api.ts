@@ -70,7 +70,9 @@ export const shiftReservationsApi = {
     const { data } = await apiClient.post<Envelope<ReservationRecord>>(
       `${base}/reservations/${encodeURIComponent(id)}/cancel`, undefined, writeOptions
     );
-    if (!data.success || data.data?.status !== 'CANCELLED') throw new Error('Invalid cancellation response');
+    if (!data.success || data.data?._id !== id || data.data.status !== 'CANCELLED') {
+      throw new Error('Invalid cancellation response');
+    }
     return data.data;
   },
 };

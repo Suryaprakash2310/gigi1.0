@@ -45,8 +45,12 @@ export const durationLabel = (minutes: number) => {
   return [hours ? `${hours} hr` : '', remainder || !hours ? `${remainder} min` : ''].filter(Boolean).join(' ');
 };
 
-export const cancellationClosed = (startsAt: string, now = Date.now()) =>
-  now > Date.parse(startsAt) - 2 * 60 * 60_000;
+export const cancellationCutoff = (startsAt: string) => Date.parse(startsAt) - 2 * 60 * 60_000;
+
+export const cancellationClosed = (startsAt: string, now = Date.now()) => {
+  const cutoff = cancellationCutoff(startsAt);
+  return !Number.isFinite(cutoff) || now > cutoff;
+};
 
 export function summarizeReservations(reservations: ShiftReservation[]) {
   const reserved = reservations.filter(item => item.status === 'RESERVED');

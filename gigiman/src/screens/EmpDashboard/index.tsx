@@ -27,8 +27,7 @@ import { AuthContext } from "@/context/AuthContext";
 import { UserRole } from "@/utils/enums/CommonEnum";
 import { TeamAssignModal } from "@/components/BottomSheets/TeamAssignEmployeeSheet";
 import { IncomingBooking, useProviderBooking } from "@/context/ProviderBookingContext";
-import apiClient from "@/api/client";
-import { offerResponsePayload } from "@/api/soloBooking";
+import { isLegacyOfferOpen, offerResponsePayload, respondToSoloOffer } from "@/api/soloBooking";
 import { ProfileContext } from "@/context/ProfileContext";
 import { BookingHistoryContext } from "@/context/BookingHistoryContext";
 import { socket } from "@/socket/socket";
@@ -50,7 +49,7 @@ export const EmpDashboard = () => {
     removeBookingRequest,
     activeBookingId,
     setActiveBookingId,
-    reconcileAssignment,
+    refreshBookingRecovery,
     syncWorkingMode,
     operationalAvailability,
   } = useProviderBooking();
@@ -62,6 +61,11 @@ export const EmpDashboard = () => {
   const usesV2 = isSolo && mode === 'v2';
   const legacyMode = !isSolo || mode === 'legacy';
   const pendingOffer = useRef(false);
+  const offerOperation = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setOfferPending(false);
+    return () => offerOperation.current?.abort();
+  }, [userToken]);
   const changingAvailability = useRef(false);
   const [offerPending, setOfferPending] = useState(false);
   const current = useRef({ clientRequests, workingMode, activeBookingId, userToken });
@@ -281,7 +285,7 @@ export const EmpDashboard = () => {
   const respondToOffer = async (offer: IncomingBooking, action: "accept" | "reject") => {
     if (pendingOffer.current || changingAvailability.current) return;
     const state = current.current;
-    if (!state.workingMode || state.activeBookingId || !state.clientRequests.includes(offer)) return;
+    if ((!offer.recovered && !state.workingMode) || state.activeBookingId || !state.clientRequests.includes(offer)) return;
     if (!offer.expiresAt || offer.expiresAt <= Date.now()) {
       removeBookingRequest(offer.id, offer);
       Alert.alert("Offer expired", "This request is no longer available.");
@@ -292,41 +296,39 @@ export const EmpDashboard = () => {
       return;
     }
 
-    pendingOffer.current = true;
+    const operation = new AbortController();
+    offerOperation.current = operation;
     setOfferPending(true);
+    let sameOfferOpen = false;
     try {
-      // Never buffer an offer action for delivery after a reconnect.
-      socket.volatile.emit(
-        action === "accept" ? "servicer-accept" : "servicer-reject",
-        offerResponsePayload(offer.id, offer.offerToken)
-      );
-      removeBookingRequest(offer.id, offer);
-      void stopBookingSound();
-
-      // The current socket contract does not acknowledge either action.
-      for (let attempt = 0; attempt < 3; attempt++) {
-        if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 700));
-        if (current.current.userToken !== state.userToken) return;
-        if (action === "accept") {
-          if (await reconcileAssignment() === offer.id || current.current.activeBookingId === offer.id) return;
-        } else {
-          try {
-            const { data } = await apiClient.get(`/booking/${encodeURIComponent(offer.id)}`, { timeout: 3000 });
-            if (data?.success && data.booking?.assignmentStatus &&
-                data.booking.assignmentStatus !== "OFFERED") return;
-          } catch (error: any) {
-            if ([403, 404].includes(error?.response?.status)) return;
-          }
+      const confirmed = await respondToSoloOffer(pendingOffer, () => {
+        socket.volatile.emit(
+          action === "accept" ? "servicer-accept" : "servicer-reject",
+          offerResponsePayload(offer.id, offer.offerToken)
+        );
+        if (!offer.recovered) removeBookingRequest(offer.id, offer);
+        void stopBookingSound();
+      }, async () => {
+        if (current.current.userToken !== state.userToken) return false;
+        const snapshot = await refreshBookingRecovery();
+        sameOfferOpen = snapshot?.offer?.id === offer.id && snapshot.offer.offerToken === offer.offerToken;
+        if (action === "accept") return snapshot?.assignment === offer.id;
+        if (offer.recovered) {
+          return snapshot?.offer !== undefined && !sameOfferOpen;
         }
-      }
-      if (current.current.userToken !== state.userToken) return;
+        return await isLegacyOfferOpen(offer.id, operation.signal) === false;
+      }, operation.signal);
+      if (confirmed || operation.signal.aborted || current.current.userToken !== state.userToken) return;
+      if (offer.recovered && !sameOfferOpen) removeBookingRequest(offer.id, offer);
       Alert.alert(
         action === "accept" ? "Acceptance not confirmed" : "Rejection not confirmed",
-        "The offer may have expired or the connection may have been interrupted. Booking status will refresh when you reconnect."
+        "Check the latest booking state before responding again."
       );
     } finally {
-      pendingOffer.current = false;
-      setOfferPending(false);
+      if (offerOperation.current === operation) {
+        offerOperation.current = null;
+        if (!operation.signal.aborted) setOfferPending(false);
+      }
     }
   };
 
@@ -569,7 +571,9 @@ export const EmpDashboard = () => {
         onRightPress={() => navigation.navigate("NotificationScreen" as never)}
       />
       <FlatList
-        data={workingMode && !loading ? clientRequests : []}
+        data={!loading && (!isSolo || !activeBookingId)
+          ? clientRequests.filter(offer => workingMode || offer.recovered)
+          : []}
         ListHeaderComponent={renderHeader()}
         ListEmptyComponent={legacyMode && !workingMode ? (
           <View style={styles.offlineContainer}>
@@ -585,7 +589,7 @@ export const EmpDashboard = () => {
             <ActivityIndicator size="large" color={theme.colors.primary} />
           </View>
         ) : null}
-        keyExtractor={(item) => item.id}
+        keyExtractor={(item) => JSON.stringify([item.id, item.offerToken])}
         renderItem={({ item, index }) => (
           <ClientRequestCard
             data={{ ...item, cost: String(item.cost) }}
