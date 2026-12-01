@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useState } from 'react';
 import { useAudioGuide } from '../../hooks/useAudioGuide';
-import { View, Text, StyleSheet, KeyboardAvoidingView, Platform, TouchableOpacity, Alert, FlatList, Keyboard, TouchableWithoutFeedback, ScrollView, ActivityIndicator, Button, Image } from 'react-native';
+import { View, Text, StyleSheet, KeyboardAvoidingView, Platform, TouchableOpacity, Alert, Keyboard, TouchableWithoutFeedback, ScrollView, ActivityIndicator, Button, Image } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import FloatingLabelInput from '../../components/TextInput';
@@ -678,19 +678,17 @@ export const SingleEmpDetail = () => {
                   data={filteredToolShop}
                   searchKey="title"
                   onResults={setFilteredToolShop} />
-                <FlatList
-                  data={filteredToolShop}
-                  keyExtractor={(item) => item.id}
-                  numColumns={2}
-                  renderItem={({ item }) => (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-evenly' }}>
+                  {filteredToolShop.map((item) => (
                     <ServiceCard
+                      key={item.id}
                       title={item.title}
                       icon={item.icon}
                       onPress={() => handleToolShopPress(item)}
                       isSelected={selectedToolShop.some((s) => s.id === item.id)}
                     />
-                  )}
-                />
+                  ))}
+                </View>
               </>
             )}
             <View style={{
@@ -845,7 +843,7 @@ export const SingleEmpDetail = () => {
   return (
     <KeyboardAvoidingView
       style={styles.root}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
     >
       <AppHeader
         showBack={true}
@@ -871,6 +869,8 @@ export const SingleEmpDetail = () => {
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
         showsVerticalScrollIndicator={false}
+        nestedScrollEnabled={true}
+        alwaysBounceVertical={true}
       >
         {renderStepContent()}
       </ScrollView>
@@ -958,9 +958,10 @@ const styles = StyleSheet.create({
     backgroundColor: '#fff',
   },
   scrollContent: {
+    flexGrow: 1,
     paddingHorizontal: 24,
     paddingTop: 8,
-    paddingBottom: 24,
+    paddingBottom: 40,
     gap: 16,
   },
   progressContainer: {

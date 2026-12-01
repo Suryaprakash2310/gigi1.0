@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { View, FlatList, StyleSheet, Alert, ActivityIndicator } from 'react-native';
+import { View, StyleSheet, Alert, ActivityIndicator } from 'react-native';
 import { ServiceCard } from '../../components/BottomSheets/ServiceCard';
 import SearchBar from '../../components/SearchBar';
 import { Service, ServiceAPI } from '../../api/service';
@@ -64,20 +64,17 @@ const ServiceSelector: React.FC<Props> = ({ onSelectService }) => {
             searchKey="domainName"
             onResults={setFilteredServices}
           />
-          <FlatList
-            data={filteredServices}
-            keyExtractor={(item) => item._id}
-            numColumns={2}
-            columnWrapperStyle={styles.row}
-            renderItem={({ item }) => (
+          <View style={styles.grid}>
+            {filteredServices.map((item) => (
               <ServiceCard
+                key={item._id}
                 title={item.domainName}
                 icon={item.serviceImage}
                 onPress={() => handleServicePress(item)}
                 isSelected={selectedServices.some((s) => s._id === item._id)}
               />
-            )}
-          />
+            ))}
+          </View>
         </>
       )}
     </View>
@@ -85,7 +82,9 @@ const ServiceSelector: React.FC<Props> = ({ onSelectService }) => {
 };
 
 const styles = StyleSheet.create({
-  row: {
+  grid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-evenly',
   },
 });
