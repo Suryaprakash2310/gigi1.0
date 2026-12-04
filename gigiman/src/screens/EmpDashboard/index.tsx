@@ -218,6 +218,14 @@ export const EmpDashboard = () => {
       if (changingAvailability.current || pendingOffer.current || availabilityLoading || availabilityPending) return;
       if (usesV2) {
         await updateAvailability(value);
+        try {
+          await updateActiveStatus(value, 8000);
+        } catch {
+          // Keep V2 onlineIntent authoritative if active-status fails
+        }
+        if (value && !socket.connected) {
+          socket.connect();
+        }
         return;
       }
       if (!legacyMode) return;
