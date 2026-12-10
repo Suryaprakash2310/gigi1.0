@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect } from "react";
 import { DeviceEventEmitter } from "react-native";
 import { socket } from "@/socket/socket";
+import { SOCKET_URL } from "@/utils/config/env";
 import { AuthContext } from "@/context/AuthContext";
 import { UserRole } from "@/utils/enums/CommonEnum";
 import AsyncStorage from "@react-native-async-storage/async-storage";
@@ -43,17 +44,18 @@ export const SocketProvider = ({ children }: any) => {
 
     let connectedOnce = false;
     const onConnect = () => {
+      console.log("[SocketProvider] Connected:", socket.id);
       void registerProvider().catch(() => {});
       if (connectedOnce) DeviceEventEmitter.emit("socket:reconnected");
       connectedOnce = true;
     };
 
     const onDisconnect = (reason: string) => {
-      // Handle socket disconnect
+      console.log("[SocketProvider] Disconnected:", reason);
     };
 
     const onError = (err: any) => {
-      // Handle socket error
+      console.log("[SocketProvider] Connect error:", err?.message || err, "url:", SOCKET_URL, "type:", err?.type, "desc:", err?.description?.message || err?.description);
     };
 
     socket.on("connect", onConnect);
