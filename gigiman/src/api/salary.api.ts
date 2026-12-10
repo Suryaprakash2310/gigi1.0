@@ -187,7 +187,7 @@ export const salaryProgress = (period: SalaryPeriod, date: string, session: stri
 export function salaryError(error: unknown) {
   const response = object(error) && object(error.response) ? error.response : undefined;
   const body = response && object(response.data) && object(response.data.error) ? response.data.error : undefined;
-  if (body && ['SALARY_REPORTING_DISABLED', 'SALARY_PERFORMANCE_DISABLED', 'SALARY_DISABLED'].includes(String(body.code))) {
+  if (body && ['SALARY_REPORTING_DISABLED', 'SALARY_PERFORMANCE_DISABLED', 'SALARY_DISABLED', 'SALARY_INCENTIVE_DISABLED', 'SALARY_GUARANTEE_DISABLED'].includes(String(body.code))) {
     return 'disabled';
   }
   switch (response?.status) {
@@ -224,3 +224,94 @@ export function paiseLabel(paise: Quantity | undefined) {
 export const achievementLabel = (basisPoints: Quantity) =>
   basisPoints === null ? 'Unavailable' : (basisPoints / 100).toFixed(2) + '%';
 export const progressWidth = (basisPoints: number) => Math.min(100, basisPoints / 100);
+
+export type GuaranteeSlice = {
+  configuredMonthlyGuaranteePaise: Quantity;
+  proratedGuaranteePaise: Quantity;
+  approvedWorkingDays: Quantity;
+  eligibleUnits: Quantity;
+  ineligibleUnits: Quantity;
+  pendingUnits: Quantity;
+};
+type EligibilityDay = { date: string; unit: string; classification: string; recordedEvent?: string };
+export type IncentiveBucket = {
+  kind: string; status: string; creditDate?: string; includedInMonth: boolean;
+  achievedMilestoneMinutes?: Quantity; nextMilestoneMinutes?: Quantity; verifiedMinutes?: Quantity;
+  remainingMinutes?: Quantity; estimatedRulePaise: Quantity;
+};
+export type MonthlySlice = {
+  estimatedMonthlySalaryPaise: Quantity;
+  postedServiceEarningsPaise: Quantity;
+  guaranteeTopUpPaise: Quantity;
+  pendingPostingMinutes: Quantity;
+  incentivePaise: Quantity;
+  verifiedServiceMinutes: Quantity;
+  financialReadiness: string;
+  guaranteeStatus: string;
+  guarantee: GuaranteeSlice | null;
+  incentives: { status: string; rules: IncentiveBucket[] };
+};
+export type MonthlyEstimate = { date: string; status: string; throughDate: MonthlySlice | null; reasonCodes: string[] };
+export type GuaranteeSummary = { date: string; status: string; throughDate: GuaranteeSlice | null; days: EligibilityDay[] };
+
+const guaranteeKeys = ['configuredMonthlyGuaranteePaise', 'proratedGuaranteePaise', 'approvedWorkingDays',
+  'eligibleUnits', 'ineligibleUnits', 'pendingUnits'] as const;
+const monthlyKeys = ['estimatedMonthlySalaryPaise', 'postedServiceEarningsPaise', 'guaranteeTopUpPaise',
+  'pendingPostingMinutes', 'incentivePaise', 'verifiedServiceMinutes'] as const;
+const progressKeys = ['achievedMilestoneMinutes', 'nextMilestoneMinutes', 'verifiedMinutes', 'remainingMinutes'] as const;
+
+function guaranteeSlice(value: unknown): value is GuaranteeSlice {
+  return object(value) && guaranteeKeys.every(key => quantity(value[key]));
+}
+
+function monthlySlice(value: unknown): value is MonthlySlice {
+  return object(value) && monthlyKeys.every(key => quantity(value[key])) &&
+    typeof value.financialReadiness === 'string' && typeof value.guaranteeStatus === 'string' &&
+    (value.guarantee === null || guaranteeSlice(value.guarantee)) &&
+    object(value.incentives) && typeof value.incentives.status === 'string' && Array.isArray(value.incentives.rules) &&
+    value.incentives.rules.every(rule => object(rule) && ['DAILY', 'WEEKLY', 'MONTHLY_SLAB', 'FESTIVAL', 'SPECIAL_DEMAND'].includes(String(rule.kind)) &&
+      typeof rule.status === 'string' && typeof rule.includedInMonth === 'boolean' && quantity(rule.estimatedRulePaise) &&
+      (rule.creditDate === undefined || isBusinessDate(rule.creditDate)) &&
+      progressKeys.every(key => rule[key] === undefined || quantity(rule[key])));
+}
+
+async function monthlyRead(endpoint: '/salary-estimate' | '/guarantee/summary', date: string, expectedSession: string, signal: AbortSignal) {
+  if (!isBusinessDate(date)) throw new Error('Invalid business date');
+  const config: SessionBoundConfig = { params: { date }, signal, timeout: 12000, expectedSession };
+  const response = await apiClient.get<{ data?: unknown }>(salaryRoot(apiClient.defaults.baseURL) + endpoint, config);
+  const value = response.data?.data;
+  if (!object(value) || value.date !== date || value.payable !== false || value.timezone !== 'Asia/Kolkata' ||
+      typeof value.status !== 'string') throw new Error('Invalid monthly salary response');
+  return { status: value.status, report: value };
+}
+
+export async function salaryMonthlyEstimate(date: string, session: string, signal: AbortSignal): Promise<MonthlyEstimate> {
+  const { status, report } = await monthlyRead('/salary-estimate', date, session, signal);
+  const value = report.throughDate;
+  const throughDate = monthlySlice(value) ? value : null;
+  if (value !== null && throughDate === null) throw new Error('Invalid salary estimate breakdown');
+  const reasons = value !== null && object(report.throughDate) ? report.throughDate.reasonCodes : report.reasonCodes;
+  const reasonCodes = Array.isArray(reasons) ? reasons.filter((reason): reason is string => typeof reason === 'string') : [];
+  return { date, status, throughDate, reasonCodes };
+}
+
+export async function salaryGuaranteeSummary(date: string, session: string, signal: AbortSignal): Promise<GuaranteeSummary> {
+  const { status, report } = await monthlyRead('/guarantee/summary', date, session, signal);
+  const { throughDate: value, days } = report;
+  const throughDate = guaranteeSlice(value) ? value : null;
+  if ((value !== null && throughDate === null) || !Array.isArray(days) || days.length > 31 ||
+      !days.every(row => object(row) && isBusinessDate(row.date) && row.date.slice(0, 7) === date.slice(0, 7) &&
+        typeof row.unit === 'string' && typeof row.classification === 'string' && (row.recordedEvent === undefined || typeof row.recordedEvent === 'string'))) {
+    throw new Error('Invalid guarantee details');
+  }
+  return { date, status, throughDate, days: days.map(({ date: day, unit, classification, recordedEvent }) => ({ date: day, unit, classification, recordedEvent })) };
+}
+
+export function salaryMonthDate(month: string, today: string) {
+  const first = month + '-01';
+  if (!isBusinessDate(first) || !isBusinessDate(today) || first > today) return null;
+  if (month === today.slice(0, 7)) return today;
+  const end = new Date(first + 'T00:00:00Z');
+  end.setUTCMonth(end.getUTCMonth() + 1, 0);
+  return end.toISOString().slice(0, 10);
+}

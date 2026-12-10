@@ -2,6 +2,7 @@ import React, { useCallback, useContext, useEffect, useRef, useState } from 'rea
 import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import AppHeader from '@/components/AppHeader';
+import MonthlySalary from './MonthlySalary';
 import {
   achievementLabel, isBusinessDate, minutesLabel, paiseLabel, PeriodReport, progressWidth,
   salaryError, SalaryError, salaryMaxPages, salaryMessages, SalaryPeriod, salaryPeriods,
@@ -9,6 +10,7 @@ import {
 } from '@/api/salary.api';
 import { hasSalaryExperience, useSalarySummary } from '@/context/SalarySession';
 import { AuthContext } from '@/context/AuthContext';
+import { UserRole } from '@/utils/enums/CommonEnum';
 import { theme } from '@/theme/theme';
 
 const labels = { day: 'Today', week: 'This Week', month: 'This Month' };
@@ -281,7 +283,7 @@ function ServiceHistory({ initialDate, revision, session }: { initialDate: strin
 
 export default function SalaryScreen() {
   const navigation = useNavigation();
-  const { userToken } = useContext(AuthContext);
+  const { userToken, userRole } = useContext(AuthContext);
   const { report, error, loading, refresh, revision } = useSalarySummary();
   const [section, setSection] = useState<'targets' | 'services'>('targets');
   const [period, setPeriod] = useState<SalaryPeriod>('day');
@@ -316,6 +318,7 @@ export default function SalaryScreen() {
   };
   const selected = historical ? selectedHistory?.report : report;
   const result = selected?.periods[period];
+  const [monthlyReload, setMonthlyReload] = useState(0);
   const refreshing = loading || (available && !!historical && !selectedHistory);
   return (
     <View style={styles.screen}>
@@ -335,8 +338,11 @@ export default function SalaryScreen() {
         <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => {
             refresh(true);
+            setMonthlyReload(value => value + 1);
             if (historical) setReload(value => value + 1);
           }} />}>
+          {userRole === UserRole.SINGLE_EMPLOYEE && userToken && <MonthlySalary key={userToken} today={new Date(Date.now() + 19800000).toISOString().slice(0, 10)}
+            session={userToken} revision={revision + ":" + monthlyReload} />}
           {!report && loading && <ActivityIndicator accessibilityLabel="Loading earnings preview" color={theme.colors.primary} />}
           {error && <ReadError error={error} retry={() => refresh(true)} />}
           {report && !available && <Text style={styles.body}>No earnings preview is available for this account.</Text>}

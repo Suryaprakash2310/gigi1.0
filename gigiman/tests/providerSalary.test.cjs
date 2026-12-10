@@ -305,3 +305,113 @@ test('booking prices use neutral employee labels and legacy payment still uses i
   assert.match(source('src/screens/profile/RecentBookingHistoryScreen.tsx'), /Booking value overview/);
   assert.match(source('src/screens/EmpBooking/index.tsx'), /paymentSuccessApi\(\{[\s\S]*paymentMethod: "CASH"/);
 });
+
+
+test('monthly estimate and guarantee reuse the bound session and preserve unavailable and zero amounts', async () => {
+  const { api, client, calls } = fixture();
+  const controller = signal();
+  client.data = { ...snapshot, payable: false, status: 'PENDING_EVIDENCE', throughDate: {
+    estimatedMonthlySalaryPaise: null, postedServiceEarningsPaise: 0, guaranteeTopUpPaise: 0,
+    pendingPostingMinutes: 60, incentivePaise: 50000, verifiedServiceMinutes: 7800,
+    financialReadiness: 'PENDING_EVIDENCE', guaranteeStatus: 'SHADOW_ESTIMATE',
+    guarantee: { configuredMonthlyGuaranteePaise: 1000000, proratedGuaranteePaise: null,
+      approvedWorkingDays: 26, eligibleUnits: 10, ineligibleUnits: 0, pendingUnits: 1 },
+    incentives: { status: 'ACHIEVED_PROVISIONALLY', rules: [{ kind: 'MONTHLY_SLAB', includedInMonth: true,
+      status: 'ACHIEVED_PROVISIONALLY', achievedMilestoneMinutes: 7800, nextMilestoneMinutes: 9360,
+      remainingMinutes: 1560, estimatedRulePaise: 50000 }] },
+  } };
+  const estimate = await api.salaryMonthlyEstimate(date, 'first-session', controller);
+  assert.equal(estimate.throughDate.estimatedMonthlySalaryPaise, null);
+  assert.equal(estimate.throughDate.postedServiceEarningsPaise, 0);
+  assert.equal(estimate.throughDate.incentives.rules[0].nextMilestoneMinutes, 9360);
+  assert.equal(calls[0].path, '/provider/salary/salary-estimate');
+  assert.equal(calls[0].config.expectedSession, 'first-session');
+  assert.equal(calls[0].config.signal, controller);
+  const historical = '2026-12-31';
+  client.defaults.baseURL = 'http://localhost:5000';
+  client.data = { ...snapshot, date: historical, payable: false, status: 'UNAVAILABLE', throughDate: null, days: [] };
+  const guarantee = await api.salaryGuaranteeSummary(historical, 'other-session', controller);
+  assert.equal(guarantee.throughDate, null);
+  assert.equal(calls[1].path, '/api/provider/salary/guarantee/summary');
+  assert.equal(calls[1].config.expectedSession, 'other-session');
+  assert.equal(calls[1].config.params.date, historical);
+  await assert.rejects(api.salaryGuaranteeSummary(date, 'other-session', controller), /Invalid monthly/);
+});
+
+test('monthly estimates classify disabled and temporary failures without interpreting them as zero', () => {
+  const { api } = fixture();
+  assert.equal(api.salaryError({ response: { status: 404, data: { error: { code: 'SALARY_INCENTIVE_DISABLED' } } } }), 'disabled');
+  assert.equal(api.salaryError({ response: { status: 401 } }), 'unauthorized');
+  assert.equal(api.salaryError(new Error('Offline')), 'temporary');
+});
+
+
+test('historical salary month uses the last IST day while the current month uses today', () => {
+  const { api } = fixture();
+  assert.equal(api.salaryMonthDate('2028-02', '2028-03-03'), '2028-02-29');
+  assert.equal(api.salaryMonthDate('2028-03', '2028-03-03'), '2028-03-03');
+  assert.equal(api.salaryMonthDate('2028-04', '2028-03-03'), null);
+  assert.equal(api.salaryMonthDate('2028-13', '2028-03-03'), null);
+});
+
+test('guarantee summary returns public day classifications and discards internal decision fields', async () => {
+  const { api, client } = fixture();
+  client.data = { ...snapshot, payable: false, status: 'SHADOW_ESTIMATE', throughDate: {
+    configuredMonthlyGuaranteePaise: 1000000, proratedGuaranteePaise: 0, approvedWorkingDays: 26,
+    eligibleUnits: 0, ineligibleUnits: 1, pendingUnits: 0 },
+    days: [{ date, unit: 'INELIGIBLE', classification: 'UNPAID_LEAVE', decision: { evidenceRef: 'PRIVATE' } }],
+  };
+  const report = await api.salaryGuaranteeSummary(date, 'fixture-session', signal());
+  assert.equal(report.days[0].classification, 'UNPAID_LEAVE');
+  assert.equal(report.days[0].decision, undefined);
+  assert.equal(report.throughDate.proratedGuaranteePaise, 0);
+});
+
+test('monthly screen aborts superseded reads and binds refreshes to the active session', async () => {
+  const socket = new EventEmitter();
+  const requests = [];
+  const updates = [];
+  const cleanups = [];
+  const renderNode = (type, props, key) => ({ type, props, key });
+  const { default: MonthlySalary } = load('src/screens/profile/MonthlySalary.tsx', {
+    react: {
+      useState: value => [value, next => updates.push(next)],
+      useRef: current => ({ current }),
+      useEffect: effect => { const cleanup = effect(); if (cleanup) cleanups.push(cleanup); },
+    },
+    'react/jsx-runtime': { jsx: renderNode, jsxs: renderNode },
+    'react-native': {
+      AppState: { addEventListener: () => ({ remove() {} }) },
+      StyleSheet: { create: styles => styles },
+    },
+    '@react-navigation/native': { useIsFocused: () => true },
+    '@/socket/socket': { socket },
+    '@/theme/theme': { theme: { colors: {} } },
+    '@/api/salary.api': {
+      paiseLabel: () => 'Unavailable',
+      salaryMonthlyEstimate: (date, session, signal) => new Promise(resolve => requests.push({ date, session, signal, resolve })),
+      salaryGuaranteeSummary: () => { throw new Error('Eligibility details are loaded on demand'); },
+    },
+  });
+  const dispose = () => cleanups.splice(0).forEach(callback => callback());
+  const screen = source('src/screens/profile/SalaryScreen.tsx');
+  assert.match(screen, /<MonthlySalary key=\{userToken\}/);
+  assert.match(screen, /revision=\{revision \+ ":" \+ monthlyReload\}/);
+  MonthlySalary({ today: date, session: 'maker-one', revision: '0:0' });
+  assert.equal(requests.length, 1);
+  dispose();
+  MonthlySalary({ today: date, session: 'maker-one', revision: '1:0' });
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests.length, 2);
+  dispose();
+  MonthlySalary({ today: date, session: 'other-account', revision: '0:0' });
+  assert.equal(requests[1].signal.aborted, true);
+  assert.equal(requests[2].session, 'other-account');
+  requests[0].resolve({ status: 'OLD_COMPLETION' });
+  requests[1].resolve({ status: 'OLD_ACCOUNT' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(updates.some(update => update?.data), false);
+  dispose();
+  assert.equal(requests[2].signal.aborted, true);
+  assert.equal(socket.listenerCount('connect'), 0);
+});
