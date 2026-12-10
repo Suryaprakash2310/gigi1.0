@@ -18,6 +18,7 @@ import ShiftAttendanceCard from "./ShiftAttendanceCard";
 import { availabilityReasons } from "@/api/operationalAvailability.api";
 import AppButton from "@/components/ui/AppButton";
 import { ClientRequestCard } from "./ClientRequestCard";
+import { SalaryEntryCard } from "@/components/profile/SalaryEntryCard";
 import { theme } from "../../theme/theme";
 import { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useNavigation, useFocusEffect } from "@react-navigation/native";
@@ -555,6 +556,7 @@ export const EmpDashboard = () => {
         </View>
       </View>
       {isSolo && <ShiftAttendanceCard onMyShifts={() => navigation.navigate("ShiftTab")} />}
+      {isSolo && <SalaryEntryCard location="home" />}
     </View>
   );
 

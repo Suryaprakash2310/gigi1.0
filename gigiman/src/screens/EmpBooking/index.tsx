@@ -32,11 +32,13 @@ import AppHeader from '../../components/AppHeader';
 import OtpInput from '../../components/OtpInput';
 
 import BottomButton from '../../components/Bottom';
+import AppButton from '@/components/ui/AppButton';
 import { BookingStackParamList } from '../../navigation/EmpBookingStack';
 import { AppStackParamList } from '../../navigation/EmployeeStack';
 import { socket } from '@/socket/socket';
 import apiClient from '@/api/client';
 import { isActiveAssignment, isTerminalBooking } from '@/api/soloBooking';
+import { completionMethod, deliveryOutcomes, pendingDeliveryKey, storedDelivery, submitCapacityCompletion, type CompletionMethod, type DeliveryOutcome } from '@/api/providerCompletion';
 import { UserRole } from '@/utils/enums/CommonEnum';
 import * as Location from 'expo-location';
 import { parseCoordinates, reverseGeocodeCoordinates } from '@/utils/location';
@@ -53,6 +55,12 @@ import { formatBookingId } from '@/utils/booking.utils';
 //const RAZORPAY_KEY_ID = process.env.RAZORPAY_KEY_ID || 'rzp_test_1DP5mmOlF5G5ag';
 
 const { width } = Dimensions.get('window');
+const deliveryLabels: Record<DeliveryOutcome, string> = {
+  FULL: 'All agreed work completed',
+  PARTIAL: 'Only some agreed work completed',
+  INTERRUPTED: 'Service was interrupted',
+  DISPUTED: 'Delivery is disputed',
+};
 
 // ✅ Type-safe route and navigation props
 type BookingRouteProp = RouteProp<
@@ -68,7 +76,7 @@ type BookingNavProp = NativeStackNavigationProp<
 export const EmpBookingScreen = () => {
   const navigation = useNavigation<BookingNavProp>();
   const route = useRoute<BookingRouteProp>();
-  const { userRole } = useContext(AuthContext);
+  const { userRole, userToken } = useContext(AuthContext);
   const isSolo = userRole === UserRole.SINGLE_EMPLOYEE;
 
   const {
@@ -112,6 +120,111 @@ export const EmpBookingScreen = () => {
   const [mapVisible, setMapVisible] = useState(false);
   const [myLocation, setMyLocation] = useState<any>(null);
   const [userLiveLocation, setUserLiveLocation] = useState<any>(null);
+  const [completion, setCompletion] = useState<{ id: string; method: CompletionMethod; knownCapacity: boolean }>();
+  const [showDelivery, setShowDelivery] = useState(false);
+  const [delivery, setDelivery] = useState<DeliveryOutcome>();
+  const [completionNotice, setCompletionNotice] = useState('');
+  const [retryDelivery, setRetryDelivery] = useState(false);
+  const [restoredFor, setRestoredFor] = useState<string>();
+  const capacityPending = useRef(false);
+  const capacityRequest = useRef<AbortController | null>(null);
+  const method = completion && completion.id === bookingId ? completion.method : 'UNAVAILABLE';
+
+  useEffect(() => {
+    setShowDelivery(false);
+    setDelivery(undefined);
+    setCompletionNotice('');
+    setRetryDelivery(false);
+    setRestoredFor(undefined);
+    setIsSubmitting(false);
+    return () => {
+      capacityRequest.current?.abort();
+      capacityRequest.current = null;
+    };
+  }, [bookingId, userToken]);
+
+  useEffect(() => {
+    if (method !== 'CAPACITY_PREPAID' || !bookingId || !userToken || restoredFor === bookingId) return;
+    let current = true;
+    void AsyncStorage.multiGet(['userToken', 'providerId', pendingDeliveryKey]).then(entries => {
+      const values = Object.fromEntries(entries);
+      if (!current || values.userToken !== userToken) return;
+      const previous = storedDelivery(values[pendingDeliveryKey], values.providerId, bookingId);
+      if (previous) {
+        setDelivery(previous);
+        setRetryDelivery(true);
+        setCompletionNotice('A previous completion attempt needs confirmation. Retry to check its status.');
+      }
+    }).catch(() => {}).finally(() => {
+      if (current) setRestoredFor(bookingId);
+    });
+    return () => { current = false; };
+  }, [bookingId, method, restoredFor, userToken]);
+
+  const completeCapacity = async () => {
+    if (!bookingId || !userToken || !delivery || method !== 'CAPACITY_PREPAID' || capacityRequest.current) return;
+    const controller = new AbortController();
+    capacityRequest.current = controller;
+    setIsSubmitting(true);
+    setCompletionNotice('');
+    try {
+      const storageIdentity = async () => {
+        const entries = await AsyncStorage.multiGet(['userToken', 'providerId', pendingDeliveryKey]);
+        const values = Object.fromEntries(entries);
+        return values.userToken === userToken && values.providerId ? values : undefined;
+      };
+      const remember = async () => {
+        try {
+          const identity = await storageIdentity();
+          if (identity && !controller.signal.aborted) {
+            await AsyncStorage.setItem(pendingDeliveryKey, JSON.stringify({
+              providerId: identity.providerId, bookingId, outcome: delivery,
+            }));
+          }
+        } catch {
+          // The screen still retains the declaration for a same-session retry.
+        }
+      };
+      const result = await submitCapacityCompletion(bookingId, delivery, userToken, controller.signal, capacityPending, remember);
+      if (controller.signal.aborted || currentBookingId.current !== bookingId) return;
+      if (result === 'confirmed' || result === 'rejected' || result === 'stale') {
+        try {
+          const identity = await storageIdentity();
+          if (identity && !controller.signal.aborted &&
+              storedDelivery(identity[pendingDeliveryKey], identity.providerId, bookingId)) {
+            await AsyncStorage.removeItem(pendingDeliveryKey);
+          }
+        } catch {
+          // A saved declaration is checked against the server before it can be retried.
+        }
+      }
+      if (controller.signal.aborted || currentBookingId.current !== bookingId) return;
+      if (result === 'confirmed') {
+        setShowDelivery(false);
+        resetBookingState(bookingId);
+        navigation.replace('BookingCompleted', { bookingId });
+        return;
+      }
+      if (result === 'stale') {
+        setShowDelivery(false);
+        void hydrateFromApi(bookingId);
+        Alert.alert('Booking state changed', 'Review the refreshed booking before taking another action.');
+      } else if (result === 'unauthorized') {
+        setCompletionNotice('Your session or assignment could not be verified. Refresh the booking or sign in again.');
+      } else if (result === 'rejected') {
+        setRetryDelivery(false);
+        setCompletionNotice('The server could not accept this declaration. Review your selection before trying again.');
+      } else {
+        setRetryDelivery(true);
+        setCompletionNotice('Completion is not confirmed. Retry to check booking status and send the same declaration if the booking is still open.');
+      }
+    } finally {
+      if (capacityRequest.current === controller) {
+        capacityRequest.current = null;
+        setIsSubmitting(false);
+      }
+    }
+  };
 
   // Billing calculations
   const totalCost = Number(job?.totalPrice ?? job?.totalCost ?? job?.cost ?? job?.price ?? job?.amount ?? 0);
@@ -127,7 +240,11 @@ export const EmpBookingScreen = () => {
   const remainingAmount = isFullPayment ? 0 : (job?.remainingAmount !== undefined ? Number(job?.remainingAmount) : Math.max(0, totalCost - advancePaid));
 
   const handleCashPayment = async () => {
-    if (isSubmitting) return;
+    if (!bookingId) {
+      Alert.alert("Payment Failed", "Booking ID is missing");
+      return;
+    }
+    if (isSubmitting || method !== 'LEGACY') return;
     try {
       setIsSubmitting(true);
       const res = await paymentSuccessApi({
@@ -150,7 +267,7 @@ export const EmpBookingScreen = () => {
   };
 
   const handleRazorpayPayment = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || method !== 'LEGACY') return;
     try {
       setIsSubmitting(true);
       const paymentAmount = advancePaid > 0 ? remainingAmount : totalCost;
@@ -171,7 +288,7 @@ export const EmpBookingScreen = () => {
   };
 
   const handleDirectComplete = async () => {
-    if (isSubmitting) return;
+    if (isSubmitting || !bookingId || method !== 'LEGACY') return;
     try {
       setIsSubmitting(true);
       const res = await paymentSuccessApi({
@@ -269,6 +386,11 @@ export const EmpBookingScreen = () => {
       const status: string = jobPayload?.status ?? "";
       const normalizedStatus = status.toLowerCase();
       if (!isCurrent()) return;
+      const reportedMethod = jobPayload?._id === id ? completionMethod(jobPayload.completion) : 'UNAVAILABLE';
+      setCompletion(previous => {
+        const knownCapacity = (previous?.id === id && previous.knownCapacity) || reportedMethod === 'CAPACITY_PREPAID';
+        return { id, knownCapacity, method: knownCapacity && reportedMethod === 'LEGACY' ? 'UNAVAILABLE' : reportedMethod };
+      });
       if (isSolo && (isTerminalBooking(status) || !isActiveAssignment(jobPayload))) {
         void refreshBookingRecovery();
         return;
@@ -1097,7 +1219,7 @@ export const EmpBookingScreen = () => {
       if (isSolo && (!bookingId || !incomingId)) return;
       if (incomingId && incomingId !== bookingId) return;
       if (isSolo && bookingId) {
-        if (checkingCompletion) return;
+        if (checkingCompletion || capacityRequest.current) return;
         checkingCompletion = true;
         try {
           const { data } = await apiClient.get(`/booking/${encodeURIComponent(bookingId)}`, { timeout: 5000 });
@@ -1754,6 +1876,30 @@ export const EmpBookingScreen = () => {
   return (
     <View style={styles.container}>
       <AppHeader title="Booking" />
+      <Modal visible={showDelivery} transparent animationType="fade"
+        onRequestClose={() => { if (!isSubmitting) setShowDelivery(false); }}>
+        <View style={styles.deliveryOverlay}>
+          <ScrollView style={styles.deliveryCard} contentContainerStyle={styles.deliveryContent}
+            accessibilityViewIsModal>
+            <Text style={styles.paymentTitle}>Confirm service delivery</Text>
+            <Text>Choose what happened. Incomplete, interrupted or disputed delivery may need review.</Text>
+            {deliveryOutcomes.map(outcome => (
+              <TouchableOpacity key={outcome} accessibilityRole="radio"
+                accessibilityState={{ checked: delivery === outcome, disabled: isSubmitting || retryDelivery }}
+                disabled={isSubmitting || retryDelivery}
+                onPress={() => setDelivery(outcome)}
+                style={[styles.deliveryOption, delivery === outcome && styles.deliverySelected]}>
+                <Text>{deliveryLabels[outcome]}</Text>
+              </TouchableOpacity>
+            ))}
+            {!!completionNotice && <Text accessibilityLiveRegion="polite">{completionNotice}</Text>}
+            <AppButton title={retryDelivery ? 'Check and retry completion' : 'Confirm and complete'}
+              loading={isSubmitting} disabled={!delivery || isSubmitting} onPress={() => void completeCapacity()} />
+            <AppButton title="Back to booking" variant="outline" disabled={isSubmitting}
+              onPress={() => setShowDelivery(false)} />
+          </ScrollView>
+        </View>
+      </Modal>
       <KeyboardAvoidingView
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
         style={{ flex: 1 }}
@@ -2196,7 +2342,17 @@ export const EmpBookingScreen = () => {
                     <View style={styles.paymentSection}>
                       <Text style={styles.paymentTitle}>Payment & Completion</Text>
 
-                      {isFullPayment ? (
+                      {method === 'UNAVAILABLE' ? (
+                        <>
+                          <Text>Completion and payment details are unavailable. Refresh the booking before continuing.</Text>
+                          <AppButton title="Refresh booking" variant="outline" onPress={() => {
+                            if (bookingId) void hydrateFromApi(bookingId);
+                          }} />
+                        </>
+                      ) : method === 'CAPACITY_PREPAID' ? (
+                        <AppButton title={retryDelivery ? 'Review completion retry' : 'Confirm service delivery'}
+                          disabled={isSubmitting || restoredFor !== bookingId} onPress={() => setShowDelivery(true)} />
+                      ) : isFullPayment ? (
                         <TouchableOpacity
                           style={[styles.paymentButton, styles.cashButton, { borderColor: '#86EFAC', backgroundColor: '#F0FDF4', paddingVertical: 16 }]}
                           onPress={handleDirectComplete}
@@ -2291,6 +2447,11 @@ export const EmpBookingScreen = () => {
 };
 
 const styles = StyleSheet.create({
+  deliveryOverlay: { flex: 1, justifyContent: 'center', padding: 18, backgroundColor: 'rgba(0,0,0,0.5)' },
+  deliveryCard: { flexGrow: 0, maxHeight: '90%', backgroundColor: theme.colors.surface, borderRadius: 16 },
+  deliveryContent: { padding: 18, gap: 10 },
+  deliveryOption: { minHeight: 48, justifyContent: 'center', borderWidth: 1, borderColor: theme.colors.border, padding: 10, borderRadius: 8 },
+  deliverySelected: { borderColor: theme.colors.primary, backgroundColor: '#E8F3EF' },
   container: { flex: 1, padding: 14, backgroundColor: '#F8FAFC' },
   loaderContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   subTitle: { ...theme.typography.subheading, fontWeight: 'bold' },

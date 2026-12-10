@@ -12,6 +12,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation, CommonActions } from '@react-navigation/native';
 import { theme } from '../../theme/theme';
 import { useProviderBooking } from '@/context/ProviderBookingContext';
+import { useInvalidateSalarySummary } from '@/context/SalarySession';
 
 const { width } = Dimensions.get('window');
 
@@ -21,6 +22,8 @@ export default function BookingCompleted() {
   const fade = useRef(new Animated.Value(0)).current;
   const [countdown, setCountdown] = useState(5);
   const { resetBookingState } = useProviderBooking();
+  const invalidateSalary = useInvalidateSalarySummary();
+  useEffect(() => { invalidateSalary(); }, [invalidateSalary]);
 
   const handleGoHome = useCallback(() => {
     resetBookingState?.();
@@ -73,7 +76,7 @@ export default function BookingCompleted() {
           <Ionicons name="checkmark" size={64} color="#fff" />
         </View>
         <Text style={styles.title}>Booking Completed</Text>
-        <Text style={styles.subtitle}>Your booking was placed successfully.</Text>
+        <Text style={styles.subtitle}>Service completion confirmed.</Text>
         <View style={styles.metaRow}>
           <Text style={styles.metaText}>Redirecting to dashboard in</Text>
           <Text style={[styles.metaText, styles.countdown]}> {countdown}s</Text>

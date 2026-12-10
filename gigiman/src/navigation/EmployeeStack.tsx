@@ -17,6 +17,7 @@ import EmpProfileStack from './EmpProfileStack';
 import CommissionStack from './CommissionStack';
 import ShiftEntryScreen from '../screens/profile/MyShiftsScreen';
 import { AuthContext } from '@/context/AuthContext';
+import { SalarySession } from '@/context/SalarySession';
 import { UserRole } from '@/utils/enums/CommonEnum';
 
 export type AppStackParamList = {
@@ -27,7 +28,7 @@ export type AppStackParamList = {
     params?: BookingStackParamList[keyof BookingStackParamList];
   };
   Pocket: undefined;
-  ProfileTab: { screen?: string; params?: any } | undefined;
+  ProfileTab: { screen?: string; params?: any; initial?: boolean } | undefined;
   CommissionTab: undefined;
 };
 
@@ -36,7 +37,7 @@ const Tab = createBottomTabNavigator<AppStackParamList>();
 export default function AppStack() {
   const insets = useSafeAreaInsets();
   const { userRole } = useContext(AuthContext);
-  return (
+  const tabs = (
     <Tab.Navigator id={undefined}
       screenOptions={({ route }) => ({
         headerShown: false,
@@ -122,4 +123,5 @@ export default function AppStack() {
       /> */}
     </Tab.Navigator>
   );
+  return <SalarySession>{tabs}</SalarySession>;
 }

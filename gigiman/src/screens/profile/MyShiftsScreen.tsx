@@ -3,7 +3,7 @@ import {
   ActivityIndicator, Alert, AppState, Pressable, RefreshControl,
   ScrollView, StyleSheet, Text, View,
 } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import AppHeader from '@/components/AppHeader';
 import AppButton from '@/components/ui/AppButton';
 import { Card } from '@/components/ui/Card';
@@ -11,6 +11,9 @@ import { AuthContext } from '@/context/AuthContext';
 import { useProviderBooking } from '@/context/ProviderBookingContext';
 import { useShiftAttendance } from '@/hooks/useShiftAttendance';
 import AttendanceDetails from '@/components/AttendanceDetails';
+import { SalaryEntryCard } from '@/components/profile/SalaryEntryCard';
+import { hasSalaryExperience, useSalarySummary } from '@/context/SalarySession';
+import { paiseLabel, salaryShiftRate, type ShiftRate } from '@/api/salary.api';
 import { socket } from '@/socket/socket';
 import { theme } from '@/theme/theme';
 import { UserRole } from '@/utils/enums/CommonEnum';
@@ -35,6 +38,8 @@ export default function ShiftEntryScreen({ navigation }: { navigation: { canGoBa
 }
 
 function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; goBack(): void } }) {
+  const { userToken } = useContext(AuthContext);
+  const { report } = useSalarySummary();
   const [tab, setTab] = useState<'available' | 'reserved'>('available');
   const [selectedDate, setSelectedDate] = useState<string>();
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -268,6 +273,7 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
       )}
       <ScrollView contentContainerStyle={styles.content}
         refreshControl={<RefreshControl refreshing={loading && !!snapshot} onRefresh={() => void reload()} />}>
+        <SalaryEntryCard location="shifts" />
         {feedback && <Text accessibilityLiveRegion="polite" style={styles.message}>{feedback}</Text>}
         {error && <Card style={styles.card}>
           <Text accessibilityLiveRegion="polite" style={styles.body}>{error}</Text>
@@ -317,6 +323,8 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
                     <Card key={reservation._id} style={styles.card}>
                       <Text style={styles.status}>{reserved ? 'Reserved' : 'Cancelled'}</Text>
                       <ShiftDetails shift={reservation.occurrence} startsAt={reservation.startsAt} endsAt={reservation.endsAt} />
+                      {reserved && reservation.occurrenceId && userToken && hasSalaryExperience(report) &&
+                        <ConfiguredRate key={reservation.occurrenceId} occurrenceId={reservation.occurrenceId} session={userToken} />}
                       {record && <AttendanceDetails record={record} />}
                       {reserved && <Text style={styles.body}>{cutoff
                         ? `Cancellation closes at ${attendanceTimeLabel(cutoff)} on ${shiftDateLabel(istDate(cutoff))} (two hours before the start). ${attendanceBlocksCancellation ? 'Attendance prevents cancellation.' : 'The server checks customer commitments.'}`
@@ -333,6 +341,55 @@ function MyShiftsScreen({ navigation }: { navigation: { canGoBack(): boolean; go
           </>
         )}
       </ScrollView>
+    </View>
+  );
+}
+
+function ConfiguredRate({ occurrenceId, session }: { occurrenceId: string; session: string }) {
+  const focused = useIsFocused();
+  const [opened, setOpened] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [rate, setRate] = useState<ShiftRate>();
+  const [loading, setLoading] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!opened || !focused) return;
+    const controller = new AbortController();
+    setLoading(true);
+    setRate(undefined);
+    setFailed(false);
+    void salaryShiftRate(occurrenceId, session, controller.signal).then(preview => {
+      if (!controller.signal.aborted) setRate(preview);
+    }).catch(() => {
+      if (!controller.signal.aborted) setFailed(true);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
+    });
+    return () => controller.abort();
+  }, [focused, occurrenceId, opened, revision, session]);
+  return (
+    <View>
+      <AppButton title={opened ? 'Hide configured rate' : 'Show configured service rate'} variant="outline"
+        onPress={() => setOpened(value => !value)} />
+      {opened && loading && <ActivityIndicator accessibilityLabel="Loading configured service rate" />}
+      {opened && failed && (
+        <>
+          <Text style={styles.body}>Configured service rate is unavailable.</Text>
+          <AppButton title="Retry rate preview" variant="outline" onPress={() => setRevision(value => value + 1)} />
+        </>
+      )}
+      {opened && rate?.status === 'CONFIGURED' && (
+        <>
+          <Text style={styles.body}>Configured service rate per completed hour. The applicable rate is confirmed at booking admission.</Text>
+          {rate.windows.map(window => (
+            <Text key={window.from} style={styles.body}>{shiftTimeLabel(window.from, window.to)} IST · {paiseLabel(window.ratePaisePerHour)} per hour</Text>
+          ))}
+        </>
+      )}
+      {opened && rate && rate.status !== 'CONFIGURED' && (
+        <Text style={styles.body}>{rate.status === 'NO_ENROLLMENT' ? 'No enrollment covers this shift.' :
+          rate.status === 'MISSING_RATE' ? 'Configured rates do not cover the full shift.' : 'Configured service rate is unavailable.'}</Text>
+      )}
     </View>
   );
 }

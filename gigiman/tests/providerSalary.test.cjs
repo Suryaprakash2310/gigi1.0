@@ -1,0 +1,307 @@
+const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const { readFileSync } = require('node:fs');
+const { test } = require('node:test');
+const { runInNewContext } = require('node:vm');
+const ts = require('typescript');
+
+const source = file => readFileSync(file, 'utf8');
+
+function load(file, imports) {
+  const exports = {};
+  const { outputText } = ts.transpileModule(source(file), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+  });
+  runInNewContext(outputText, {
+    exports, require: name => imports[name], AbortController, Date, console,
+  });
+  return exports;
+}
+
+function fixture() {
+  const calls = [];
+  const client = {
+    defaults: { baseURL: 'https://example.test/api' },
+    async get(path, config) {
+      calls.push({ path, config });
+      return { data: { data: client.data } };
+    },
+  };
+  return { client, calls, api: load('src/api/salary.api.ts', { './client': client }) };
+}
+
+const date = '2027-01-15';
+const snapshot = {
+  date, observedAt: '2027-01-15T12:00:00.000Z', scope: 'OWN_HISTORY',
+  timezone: 'Asia/Kolkata', coverage: 'PARTIAL',
+};
+const target = {
+  coverage: 'COMPLETE', totals: { targetMinutes: 360, expectedReservedMinutes: 480, restDays: 0, holidays: 0 },
+  outsideEnrollmentDates: [], issues: [],
+};
+const observed = {
+  verifiedServiceMinutes: 300, awaitingPostingMinutes: 60, deliveryReviewFulfillmentCount: 0,
+  deliveryCoverage: 'PARTIAL', reservations: { coverage: 'OBSERVED_ROSTER', observedReservedMinutes: 480, observedReservationCount: 2 },
+  attendance: { coverage: 'PARTIAL', provisional: true, grossMinutes: 480, breakMinutes: 30, netMinutes: 450 },
+  shadowEarnings: { coverage: 'OBSERVED_ADMITTED_EVIDENCE', postedMinutes: 240, postedEarningsPaise: 40001, currency: 'INR', payable: false, reasonCodes: [] },
+};
+function period(fromDate = date, toDateExclusive = '2027-01-16') {
+  return {
+    target: { fromDate, toDateExclusive, fullPeriod: target, throughDate: target },
+    throughDate: observed, achievementThroughDate: { remainingMinutes: 60, achievementBasisPoints: 8333 },
+  };
+}
+const summary = {
+  ...snapshot,
+  periods: { day: period(), week: period('2027-01-11', '2027-01-18'), month: period('2027-01-01', '2027-02-01') },
+};
+const dateRange = { fromDate: date, toDateExclusive: '2027-01-16' };
+const cursor = 'opaque.' + 'a'.repeat(64);
+const signal = () => new AbortController().signal;
+
+test('summary reuses the authenticated client with one no-identity request for all IST periods', async () => {
+  const { client, api, calls } = fixture();
+  const controller = new AbortController();
+  client.data = summary;
+  assert.equal(await api.salarySummary('current-session', controller.signal), summary);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, '/provider/salary/targets/summary');
+  assert.equal(calls[0].config.params, undefined);
+  assert.equal(calls[0].config.signal, controller.signal);
+  assert.equal(calls[0].config.expectedSession, 'current-session');
+});
+
+test('salary API prefix works with configured origin, API root, and a trailing slash', () => {
+  const { api } = fixture();
+  assert.equal(api.salaryPath('https://example.test', 'summary'), '/api/provider/salary/targets/summary');
+  assert.equal(api.salaryPath('https://example.test/api/', 'services'), '/provider/salary/targets/services');
+  assert.equal(api.salaryPath('https://example.test/proxy/api', 'progress'), '/provider/salary/targets/progress');
+});
+
+test('historical day, week and month requests use the exact selected IST date and period', async () => {
+  const { client, api, calls } = fixture();
+  for (const [key, row] of Object.entries(summary.periods)) {
+    client.data = {
+      ...snapshot, periods: { [key]: row },
+      daily: [{ target: { date, state: 'ASSIGNED_WORKING_DAY', targetMinutes: 360 }, metrics: observed }],
+    };
+    assert.equal((await api.salaryProgress(key, date, 'session', signal())).periods[key], row);
+    const call = calls.at(-1);
+    assert.equal(call.path, '/provider/salary/targets/progress');
+    assert.deepEqual({ ...call.config.params }, { period: key, date });
+  }
+});
+
+test('empty periods authorize no preview entry while outside-enrollment periods retain history access', async () => {
+  const { client, api } = fixture();
+  const { hasSalaryExperience } = load('src/context/SalarySession.tsx', {
+    react: { createContext: value => ({ value }) },
+    'react/jsx-runtime': {},
+    'react-native': {},
+    '@react-navigation/native': {},
+    '@/api/salary.api': api,
+    '@/socket/socket': {},
+    './AuthContext': {},
+    '@/utils/enums/CommonEnum': {},
+  });
+  client.data = { ...snapshot, coverage: 'UNAVAILABLE', periods: {} };
+  assert.equal(hasSalaryExperience(await api.salarySummary('session', signal())), false);
+  const outside = { coverage: 'OUTSIDE_ENROLLMENT', totals: null, issues: [], outsideEnrollmentDates: [date] };
+  client.data = {
+    ...summary, coverage: 'UNAVAILABLE', periods: {
+      ...summary.periods, day: { ...period(), target: { ...period().target, throughDate: outside } },
+    },
+  };
+  assert.equal(hasSalaryExperience(await api.salarySummary('session', signal())), true);
+});
+
+test('malformed periods, payable earnings, and impossible dates are rejected', async () => {
+  const { api, client } = fixture();
+  client.data = { ...summary, periods: { day: period() } };
+  await assert.rejects(api.salarySummary('session', signal()), /Invalid salary periods/);
+  client.data = {
+    ...summary,
+    periods: {
+      ...summary.periods,
+      day: { ...period(), throughDate: { ...observed, shadowEarnings: { ...observed.shadowEarnings, payable: true } } },
+    },
+  };
+  await assert.rejects(api.salarySummary('session', signal()), /Invalid salary periods/);
+  await assert.rejects(api.salaryProgress('day', '2027-02-29', 'session', signal()), /Invalid business date/);
+});
+
+test('confirmed zero, unavailable values and exact integer paise are distinct', () => {
+  const { api } = fixture();
+  assert.equal(api.minutesLabel(0), '0 min');
+  assert.equal(api.minutesLabel(null), 'Unavailable');
+  assert.equal(api.minutesLabel(300), '5 hr 0 min');
+  assert.equal(api.paiseLabel(0), '₹0.00');
+  assert.equal(api.paiseLabel(null), 'Unavailable');
+  assert.equal(api.paiseLabel(40001), '₹400.01');
+});
+
+test('achievement can exceed 100 percent while progress bar width is bounded', () => {
+  const { api } = fixture();
+  assert.equal(api.achievementLabel(13257), '132.57%');
+  assert.equal(api.progressWidth(13257), 100);
+  assert.equal(api.achievementLabel(null), 'Unavailable');
+  assert.equal(api.achievementLabel(0), '0.00%');
+});
+
+test('pending posting and provisional attendance preserve independent backend quantities', async () => {
+  const { api, client } = fixture();
+  client.data = summary;
+  const result = (await api.salarySummary('session', signal())).periods.day;
+  assert.equal(result.throughDate.verifiedServiceMinutes, 300);
+  assert.equal(result.throughDate.shadowEarnings.postedMinutes, 240);
+  assert.equal(result.throughDate.awaitingPostingMinutes, 60);
+  assert.equal(result.throughDate.attendance.netMinutes, 450);
+  assert.equal(result.throughDate.attendance.provisional, true);
+  assert.equal(result.achievementThroughDate.remainingMinutes, 60);
+  assert.equal(api.achievementLabel(result.achievementThroughDate.achievementBasisPoints), '83.33%');
+});
+
+test('an incomplete target and approved rest-day zero stay distinct in historical progress', async () => {
+  const { client, api } = fixture();
+  const incomplete = { ...target, coverage: 'INCOMPLETE', totals: null, issues: [{ date, state: 'UNSUPPORTED_TARGET_MODE' }] };
+  const zero = { ...target, totals: { ...target.totals, targetMinutes: 0, restDays: 1 } };
+  client.data = {
+    ...snapshot, periods: {
+      week: {
+        ...summary.periods.week,
+        target: { ...summary.periods.week.target, throughDate: zero, fullPeriod: incomplete },
+        achievementThroughDate: { remainingMinutes: 0, achievementBasisPoints: null },
+      },
+    },
+    daily: [{ target: { date, state: 'APPROVED_NON_WORKING', targetMinutes: 0 }, metrics: observed }],
+  };
+  const result = await api.salaryProgress('week', date, 'session', signal());
+  assert.equal(result.periods.week.target.fullPeriod.totals, null);
+  assert.equal(result.periods.week.target.throughDate.totals.targetMinutes, 0);
+  assert.equal(result.daily[0].target.state, 'APPROVED_NON_WORKING');
+});
+
+test('history sends a bounded cursor with unchanged dates and preserves redacted service values', async () => {
+  const { api, client, calls } = fixture();
+  client.data = {
+    ...snapshot, ...dateRange, nextCursor: cursor,
+    data: [{
+      serviceDate: date, bookingReference: 'GGM-2701-0123', postingState: 'AWAITING_POSTING',
+      verifiedServiceMinutes: 60, purchasedMinutesUnderReview: 0, postedShadowEarningsPaise: null,
+    }],
+  };
+  const page = await api.salaryServices(dateRange.fromDate, dateRange.toDateExclusive, 'session', signal());
+  assert.equal(page.data[0].verifiedServiceMinutes, 60);
+  assert.equal(page.data[0].postedShadowEarningsPaise, null);
+  await api.salaryServices(dateRange.fromDate, dateRange.toDateExclusive, 'session', signal(), page.nextCursor);
+  assert.deepEqual({ ...calls[0].config.params }, { ...dateRange, limit: 25 });
+  assert.deepEqual({ ...calls[1].config.params }, { ...dateRange, limit: 25, cursor });
+  assert.equal(api.salaryMaxPages, 21);
+});
+
+test('history rejects ranges beyond 31 IST dates and unsafe booking references', async () => {
+  const { api, client, calls } = fixture();
+  await assert.rejects(api.salaryServices(date, '2027-03-01', 'session', signal()), /Invalid service history range/);
+  assert.equal(calls.length, 0);
+  client.data = {
+    ...snapshot, ...dateRange, nextCursor: null,
+    data: [{
+      serviceDate: date, bookingReference: 'internal_ledger_identifier', postingState: 'POSTED',
+      verifiedServiceMinutes: 60, purchasedMinutesUnderReview: 0, postedShadowEarningsPaise: 0,
+    }],
+  };
+  await assert.rejects(api.salaryServices(date, dateRange.toDateExclusive, 'session', signal()), /Invalid service history/);
+});
+
+test('disabled, unauthorized, unsupported, unavailable and transport errors stay distinct', () => {
+  const { api } = fixture();
+  const failure = (status, code) => ({ response: { status, data: { error: { code } } } });
+  assert.equal(api.salaryError(failure(404, 'SALARY_REPORTING_DISABLED')), 'disabled');
+  assert.equal(api.salaryError(failure(401, 'UNAUTHENTICATED')), 'unauthorized');
+  assert.equal(api.salaryError(failure(403, 'FORBIDDEN')), 'unsupported');
+  assert.equal(api.salaryError(failure(404, 'NOT_FOUND')), 'unavailable');
+  assert.equal(api.salaryError(failure(422, 'PERFORMANCE_QUERY_LIMIT')), 'range');
+  assert.equal(api.salaryError(failure(503, 'SALARY_NOT_READY')), 'temporary');
+  assert.equal(api.salaryError(new Error('Offline')), 'temporary');
+});
+
+test('the shared interceptor rejects a read for a replaced or logged-out session', async () => {
+  let request;
+  let stored = 'new-session';
+  class Cancelled extends Error {}
+  load('src/api/client.ts', {
+    axios: { CanceledError: Cancelled, create: () => ({
+      interceptors: { request: { use: callback => { request = callback; } }, response: { use() {} } },
+    }) },
+    '@react-native-async-storage/async-storage': { getItem: async () => stored },
+    '../utils/config/env': {},
+  });
+  await assert.rejects(request({ expectedSession: 'old-session' }), /Session changed/);
+  assert.equal((await request({ expectedSession: 'new-session' })).headers.Authorization, 'Bearer new-session');
+  stored = null;
+  await assert.rejects(request({ expectedSession: 'new-session' }), /Session changed/);
+});
+
+test('session coalesces overlapping reads, drops a superseded response and aborts on disposal', async () => {
+  const socket = new EventEmitter();
+  const reads = [];
+  const updates = [];
+  let dispose;
+  const react = {
+    createContext: () => ({ Provider: 'provider' }),
+    useState: initial => [initial, update => { updates.push(update); }],
+    useRef: current => ({ current }),
+    useCallback: callback => callback,
+    useMemo: callback => callback(),
+    useContext: () => ({ userToken: 'session', userRole: 'single_employee' }),
+    useEffect: callback => { dispose = callback(); },
+  };
+  const { SalarySession } = load('src/context/SalarySession.tsx', {
+    react,
+    'react/jsx-runtime': { jsx: (type, props, key) => ({ type, props, key }) },
+    'react-native': { AppState: { addEventListener: () => ({ remove() {} }) } },
+    '@react-navigation/native': {},
+    '@/api/salary.api': { salarySummary: (session, signal) => new Promise(resolve => reads.push({ session, signal, resolve })) },
+    '@/socket/socket': { socket },
+    './AuthContext': {},
+    '@/utils/enums/CommonEnum': { UserRole: { SINGLE_EMPLOYEE: 'single_employee' } },
+  });
+  const session = SalarySession({ children: null });
+  assert.equal(session.key, 'session');
+  const { refresh } = session.type(session.props).props.value;
+  refresh();
+  refresh(true);
+  assert.equal(reads.length, 1);
+  socket.emit('booking-completed');
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(reads.length, 2);
+  reads[0].resolve(summary);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(updates.some(update => update.report === summary), false);
+  dispose();
+  assert.equal(reads[1].signal.aborted, true);
+  assert.equal(socket.listenerCount('booking-completed'), 0);
+});
+
+test('preview routes are wired alongside booking recovery and attendance entry points', () => {
+  assert.match(source('src/navigation/EmpProfileStack.tsx'), /name="Earnings" component=\{SalaryScreen\}/);
+  assert.match(source('src/screens/profile/ProfileScreen.tsx'), /hasSalaryExperience\(salaryReport\)/);
+  assert.match(source('src/screens/EmpDashboard/index.tsx'), /ShiftAttendanceCard[\s\S]*SalaryEntryCard location="home"/);
+  assert.match(source('src/screens/profile/MyShiftsScreen.tsx'), /useShiftAttendance\(!!snapshot\)/);
+  assert.match(source('src/screens/profile/MyShiftsScreen.tsx'), /SalaryEntryCard location="shifts"/);
+  assert.match(source('src/screens/EmpBooking/BookingCompleted.tsx'), /useInvalidateSalarySummary\(\)/);
+});
+
+test('target controls keep summary periods local and scope selected-date reads to the selected period', () => {
+  const screen = source('src/screens/profile/SalaryScreen.tsx');
+  assert.match(screen, /salaryPeriods\.map\(key =>/);
+  assert.match(screen, /onPress=\{\(\) => setPeriod\(key\)\}/);
+  assert.match(screen, /salaryProgress\(period, historical, userToken, controller\.signal\)/);
+  assert.match(screen, /return \(\) => controller\.abort\(\)/);
+});
+
+test('booking prices use neutral employee labels and legacy payment still uses its existing API', () => {
+  assert.match(source('src/screens/EmpDashboard/ClientRequestCard.tsx'), /'toolshop' \? 'Payout' : 'Customer booking price'/);
+  assert.match(source('src/screens/profile/RecentBookingHistoryScreen.tsx'), /Booking value overview/);
+  assert.match(source('src/screens/EmpBooking/index.tsx'), /paymentSuccessApi\(\{[\s\S]*paymentMethod: "CASH"/);
+});

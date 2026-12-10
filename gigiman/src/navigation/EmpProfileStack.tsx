@@ -19,9 +19,11 @@ import AboutGigimanScreen from '@/screens/profile/AboutGigimanScreen';
 import TermsAndConditionsScreen from '@/screens/profile/TermsAndConditionsScreen';
 import PrivacyPolicyScreen from '@/screens/profile/PrivacyPolicyScreen';
 import ShiftEntryScreen from '@/screens/profile/MyShiftsScreen';
+import SalaryScreen from '@/screens/profile/SalaryScreen';
 
 export type EmpProfileStackParamList = {
   Profile: undefined;
+  Earnings: undefined;
   ShiftManagement: undefined;
   team: undefined;
   AddEmp: undefined;
@@ -47,6 +49,7 @@ export default function EmpProfileStack() {
   return (
     <Stack.Navigator id={undefined} screenOptions={{ headerShown: false }}>
       <Stack.Screen name="Profile" component={ProfileScreen} />
+      <Stack.Screen name="Earnings" component={SalaryScreen} />
       <Stack.Screen name="ShiftManagement" component={ShiftEntryScreen} />
       <Stack.Screen name="team" component={TeamEmployeeScreen} />
       <Stack.Screen name="AddEmp" component={AddEmployeeScreen} />

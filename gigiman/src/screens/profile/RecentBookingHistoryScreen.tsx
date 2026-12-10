@@ -21,11 +21,15 @@ import BookingDetailModal from "@/components/profile/BookingDetailModal";
 import { BarChart } from "react-native-chart-kit";
 import { Ionicons } from "@expo/vector-icons";
 import { Booking } from "@/api/profile.api";
+import { AuthContext } from "@/context/AuthContext";
+import { UserRole } from "@/utils/enums/CommonEnum";
 
 type ChartTab = "weekly" | "monthly" | "yearly";
 type StatusFilter = "ALL" | "COMPLETED" | "ONGOING" | "PENDING" | "CANCELLED";
 
 export default function RecentBookingHistoryScreen({ navigation, route }: any) {
+  const { userRole } = useContext(AuthContext);
+  const showCustomerPrices = userRole === UserRole.SINGLE_EMPLOYEE || userRole === UserRole.MULTI_EMPLOYEE;
   const { bookings, stats, charts, highestEarning, loading, refresh } =
     useContext(BookingHistoryContext);
   const { width: screenWidth } = useWindowDimensions();
@@ -301,7 +305,7 @@ export default function RecentBookingHistoryScreen({ navigation, route }: any) {
                 <Text style={[styles.summaryValue, { color: "#2E7D32" }]}>
                   ₹{displayedStats.todayEarnings.toLocaleString("en-IN")}
                 </Text>
-                <Text style={styles.summaryLabel}>Today's Earn</Text>
+                <Text style={styles.summaryLabel}>{showCustomerPrices ? "Today's booking value" : "Today's Earn"}</Text>
               </View>
 
               <View style={styles.summaryCard}>
@@ -316,7 +320,7 @@ export default function RecentBookingHistoryScreen({ navigation, route }: any) {
                 <Text style={[styles.summaryValue, { color: "#E65100" }]}>
                   ₹{displayedStats.totalRevenue.toLocaleString("en-IN")}
                 </Text>
-                <Text style={styles.summaryLabel}>Total Revenue</Text>
+                <Text style={styles.summaryLabel}>{showCustomerPrices ? "Total booking value" : "Total Revenue"}</Text>
               </View>
 
               <View style={styles.summaryCard}>
@@ -346,7 +350,7 @@ export default function RecentBookingHistoryScreen({ navigation, route }: any) {
               <View style={styles.highestInner}>
                 <View style={{ flex: 1, marginRight: 10 }}>
                   <Text style={styles.highestLabel}>
-                    Highest Earning ({activeTab === "weekly"
+                    {showCustomerPrices ? "Peak booking value" : "Highest Earning"} ({activeTab === "weekly"
                       ? "Day"
                       : activeTab === "monthly"
                       ? "Week"
@@ -356,9 +360,9 @@ export default function RecentBookingHistoryScreen({ navigation, route }: any) {
                     ₹{highestStat.amount.toLocaleString("en-IN")}
                   </Text>
                   <Text style={styles.highestSub}>
-                    {highestStat.amount > 0
-                      ? `⭐ ${highestStat.label} was your highest performing period`
-                      : "No earnings recorded yet in this timeframe"}
+                    {showCustomerPrices
+                      ? highestStat.amount > 0 ? `Peak period · ${highestStat.label}` : "No booking value recorded for these dates"
+                      : highestStat.amount > 0 ? `⭐ ${highestStat.label} was your highest performing period` : "No earnings recorded yet in this timeframe"}
                   </Text>
                 </View>
                 <View style={styles.trophyCircle}>
@@ -373,7 +377,7 @@ export default function RecentBookingHistoryScreen({ navigation, route }: any) {
             <View style={styles.chartCard}>
               <View style={styles.chartHeaderRow}>
                 <View style={{ flex: 1 }}>
-                  <Text style={styles.chartTitle}>Revenue Overview</Text>
+                  <Text style={styles.chartTitle}>{showCustomerPrices ? "Booking value overview" : "Revenue Overview"}</Text>
                   <Text style={styles.chartSub}>{chartTitle}</Text>
                 </View>
               </View>

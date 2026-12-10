@@ -23,12 +23,14 @@ import { ProfileContext } from "@/context/ProfileContext";
 import { AuthContext } from "@/context/AuthContext";
 import { UserRole } from "@/utils/enums/CommonEnum";
 import AppHeader from "@/components/AppHeader";
+import { hasSalaryExperience, useSalarySummary } from '@/context/SalarySession';
 
 const { width } = Dimensions.get('window');
 
 const ProfileScreen = ({ navigation }: any) => {
   const { profile, loading, refreshProfile } = useContext(ProfileContext);
   const { userRole, logout } = useContext(AuthContext);
+  const { report: salaryReport } = useSalarySummary();
   const [refreshing, setRefreshing] = useState(false);
   const [confirmVisible, setConfirmVisible] = useState(false);
   const [selectedAction, setSelectedAction] = useState<string | null>(null);
@@ -212,7 +214,9 @@ const ProfileScreen = ({ navigation }: any) => {
       { key: 'services', icon: 'construct-outline', title: 'Service Categories', subtitle: 'Manage skills', onPress: () => navigation.navigate('ServiceCategory') },
       { key: 'team', icon: 'people-outline', title: 'Team Management', onPress: () => userRole === UserRole.MULTI_EMPLOYEE ? navigation.navigate('team') : navigation.navigate('TeamRequest') },
       { key: 'bookings', icon: 'calendar-outline', title: "Booking History", onPress: () => navigation.navigate("RecentBookingHistory") },
-      // { key: 'earnings', icon: 'wallet-outline', title: 'Earnings', onPress: () => navigation.navigate('Earnings') },
+      ...(hasSalaryExperience(salaryReport)
+        ? [{ key: 'earnings', icon: 'wallet-outline', title: 'Earnings preview', onPress: () => navigation.navigate('Earnings') }]
+        : []),
       // { key: 'bank', icon: 'card-outline', title: 'Banking', onPress: () => navigation.navigate('Banking') },
       { key: 'about', icon: 'information-circle-outline', title: 'About Gigiman', onPress: () => navigation.navigate('AboutGigiman') },
       { key: 'terms', icon: 'document-text-outline', title: 'Terms & Conditions', onPress: () => navigation.navigate('TermsAndConditions') },

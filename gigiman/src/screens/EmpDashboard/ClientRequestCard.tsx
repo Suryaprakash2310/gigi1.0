@@ -278,7 +278,7 @@ export const ClientRequestCard: React.FC<ClientRequestCardProps> = ({
 
         {(data.cost || (role === 'toolshop' && data.total)) && (
           <View style={styles.priceContainer}>
-            <Text style={styles.priceLabel}>Payout</Text>
+            <Text style={styles.priceLabel}>{role === 'toolshop' ? 'Payout' : 'Customer booking price'}</Text>
             <Text style={styles.priceValue}>
               ₹{data.cost || data.total}
             </Text>

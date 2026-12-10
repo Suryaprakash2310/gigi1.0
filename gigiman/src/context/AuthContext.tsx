@@ -4,10 +4,11 @@ import axios from 'axios';
 import { ProfileAPI } from '@/api/profile.api';
 import { getAuth, signOut } from '@react-native-firebase/auth';
 import { clearRegisteredPushToken } from '@/utils/notification.utils';
+import { pendingDeliveryKey } from '@/api/providerCompletion';
 
 async function clearStoredSession() {
   await AsyncStorage.multiRemove([
-    'userToken', 'userRole', 'providerId', 'activeBookingId', 'otpVerified', 'token', 'employeeId',
+    'userToken', 'userRole', 'providerId', 'activeBookingId', 'otpVerified', 'token', 'employeeId', pendingDeliveryKey,
   ]);
   await clearRegisteredPushToken();
   try {
@@ -97,9 +98,9 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
       await AsyncStorage.setItem("userToken", token);
       await AsyncStorage.setItem("userRole", role);
 
-      if (id) {
-        await AsyncStorage.setItem("providerId", id);
-      }
+      if (id) await AsyncStorage.setItem("providerId", id);
+      else await AsyncStorage.removeItem("providerId");
+      await AsyncStorage.removeItem(pendingDeliveryKey);
 
       setUserToken(token);
       setUserRole(role);
