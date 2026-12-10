@@ -158,4 +158,3 @@ test('booking and shift screens keep the new controls separate from existing ope
   assert.match(read('profile/MyShiftsScreen.tsx'), /AttendanceDetails record=\{record\}/);
   assert.match(read('profile/SalaryScreen.tsx'), /Verified completed services/);
 });
-
