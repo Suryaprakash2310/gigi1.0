@@ -2,7 +2,11 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { socket } from '@/socket/socket';
-import { salaryMonthDate, minutesLabel, paiseLabel, salaryError, salaryMessages, salaryGuaranteeSummary, salaryMonthlyEstimate, type SalaryError } from '@/api/salary.api';
+import {
+  salaryMonthDate, minutesLabel, paiseLabel, salaryError, salaryMessages,
+  salaryGuaranteeSummary, salaryMonthlyEstimate, salaryStatements, salaryStatementByMonth,
+  type ProviderPayrollStatement, type SalaryError,
+} from '@/api/salary.api';
 import { theme } from '@/theme/theme';
 
 const friendly: Record<string, string> = {
@@ -98,8 +102,18 @@ export default function MonthlySalary({ today, session, revision }: { today: str
     setSelected(chosen === today ? undefined : chosen);
   };
   const [expanded, setExpanded] = useState(false);
+  const [showStatements, setShowStatements] = useState(false);
   const estimate = useMonthlyRead(salaryMonthlyEstimate, date, session, revision, true);
   const eligibility = useMonthlyRead(salaryGuaranteeSummary, date, session, revision, expanded);
+  const statementList = useMonthlyRead<ProviderPayrollStatement[]>(
+    (_d, s, sig) => salaryStatements(s, sig),
+    date, session, revision, showStatements,
+  );
+  const activeMonthKey = date.slice(0, 7);
+  const monthStatement = useMonthlyRead<ProviderPayrollStatement>(
+    (d, s, sig) => salaryStatementByMonth(d.slice(0, 7), s, sig),
+    date, session, revision, showStatements,
+  );
   const data = estimate.data;
   const row = data?.throughDate;
   const guarantee = row?.guarantee;
@@ -159,6 +173,50 @@ export default function MonthlySalary({ today, session, revision }: { today: str
         {day.date} · {label(day.unit)}{' · ' + label(day.classification)}{day.recordedEvent ? ' · ' + label(day.recordedEvent) : ''}
       </Text>)}
     </>}
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded: showStatements }} onPress={() => setShowStatements(v => !v)}>
+      <Text style={styles.action}>{showStatements ? 'Hide draft salary statement' : 'View draft salary statement'}</Text>
+    </Pressable>
+    {showStatements && (
+      <View style={styles.statementBox}>
+        <Text style={styles.title}>Monthly Draft Salary Statement ({activeMonthKey})</Text>
+        <ReadState {...monthStatement} />
+        {monthStatement.data && (
+          <>
+            <Text style={styles.body}>
+              {label(monthStatement.data.state)} · Revision v{monthStatement.data.revision} · Generated {monthStatement.data.generatedAt.slice(0, 10)}
+            </Text>
+            {monthStatement.data.stale && (
+              <Text style={styles.body}>This draft statement is stale and awaiting recalculation.</Text>
+            )}
+            <View style={styles.row}>
+              <Metric name="Verified service" value={minutesLabel(monthStatement.data.verifiedServiceMinutes)} />
+              <Metric name="Posted service earnings" value={paiseLabel(monthStatement.data.amounts.postedServiceEarningsPaise)} />
+              <Metric name="Eligible guarantee" value={paiseLabel(monthStatement.data.amounts.proratedGuaranteePaise)} />
+              <Metric name="Guarantee top-up" value={paiseLabel(monthStatement.data.amounts.guaranteeTopUpPaise)} />
+              <Metric name="Incentives" value={paiseLabel(monthStatement.data.amounts.incentivePaise)} />
+              <Metric name="Approved allowances" value={paiseLabel(monthStatement.data.amounts.approvedAllowancesPaise)} />
+              <Metric name="Additional earnings" value={paiseLabel(monthStatement.data.amounts.authorizedAdditionalEarningsPaise)} />
+              <Metric name="Draft gross salary" value={paiseLabel(monthStatement.data.amounts.draftGrossSalaryPaise)} />
+              <Metric name="Net payable salary" value="Unavailable (Not yet enabled)" />
+            </View>
+            {monthStatement.data.completeness.blockingReasons.length > 0 && (
+              <Text style={styles.body}>
+                Pending evidence: {monthStatement.data.completeness.blockingReasons.map(label).join(', ')}
+              </Text>
+            )}
+          </>
+        )}
+        {statementList.data && statementList.data.length > 0 && (
+          <View style={styles.row}>
+            {statementList.data.map(item => (
+              <Pressable key={item.periodKey} accessibilityRole="button" onPress={() => { setMonth(item.periodKey); const c = salaryMonthDate(item.periodKey, today); if (c) setSelected(c === today ? undefined : c); }}>
+                <Text style={styles.action}>{item.periodKey} (v{item.revision})</Text>
+              </Pressable>
+            ))}
+          </View>
+        )}
+      </View>
+    )}
   </View>;
 }
 
@@ -172,4 +230,5 @@ const styles = StyleSheet.create({
   value: { color: theme.colors.primary, fontSize: 15, fontWeight: '700' },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   metric: { flexGrow: 1, flexBasis: '42%' },
+  statementBox: { marginTop: 8, paddingTop: 10, borderTopWidth: 1, borderTopColor: theme.colors.border, gap: 6 },
 });

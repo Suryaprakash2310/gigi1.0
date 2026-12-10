@@ -315,3 +315,78 @@ export function salaryMonthDate(month: string, today: string) {
   end.setUTCMonth(end.getUTCMonth() + 1, 0);
   return end.toISOString().slice(0, 10);
 }
+
+export type ProviderPayrollStatement = {
+  periodKey: string;
+  state: 'DRAFT' | 'PENDING_EVIDENCE' | 'COMPLETE_SHADOW_DRAFT' | 'SUPERSEDED';
+  stale: boolean;
+  staleReasons: string[];
+  revision: number;
+  generatedAt: string;
+  payable: false;
+  netPayableImplemented: false;
+  verifiedServiceMinutes: Quantity;
+  amounts: {
+    currency: 'INR';
+    configuredMonthlyGuaranteePaise: Quantity;
+    proratedGuaranteePaise: Quantity;
+    postedServiceEarningsPaise: Quantity;
+    baseSalaryPaise: Quantity;
+    guaranteeTopUpPaise: Quantity;
+    incentivePaise: Quantity;
+    approvedAllowancesPaise: Quantity;
+    authorizedAdditionalEarningsPaise: Quantity;
+    draftGrossSalaryPaise: Quantity;
+    statutoryDeductionsPaise: null;
+    netPayablePaise: null;
+  };
+  completeness: {
+    state: string;
+    monthClosed: boolean;
+    provisional: boolean;
+    blockingReasons: string[];
+    pendingPostingMinutes: number;
+    pendingAllowanceCount: number;
+    pendingAdjustmentCount: number;
+  };
+  allowancesSummary: { categoryKey: string; amountPaise: number }[];
+  adjustmentsSummary: { amountPaise: number }[];
+};
+
+const statementAmountKeys = [
+  'configuredMonthlyGuaranteePaise', 'proratedGuaranteePaise', 'postedServiceEarningsPaise',
+  'baseSalaryPaise', 'guaranteeTopUpPaise', 'incentivePaise', 'approvedAllowancesPaise',
+  'authorizedAdditionalEarningsPaise', 'draftGrossSalaryPaise',
+] as const;
+
+function isStatementDto(value: unknown): value is ProviderPayrollStatement {
+  if (!object(value) || typeof value.periodKey !== 'string' || !/^\d{4}-\d{2}$/.test(value.periodKey)) return false;
+  if (!['DRAFT', 'PENDING_EVIDENCE', 'COMPLETE_SHADOW_DRAFT', 'SUPERSEDED'].includes(String(value.state))) return false;
+  if (typeof value.stale !== 'boolean' || !Array.isArray(value.staleReasons)) return false;
+  if (!integer(value.revision) || value.revision < 1 || typeof value.generatedAt !== 'string') return false;
+  if (value.payable !== false || value.netPayableImplemented !== false || !quantity(value.verifiedServiceMinutes)) return false;
+  if (!object(value.amounts) || value.amounts.currency !== 'INR') return false;
+  if (value.amounts.statutoryDeductionsPaise !== null || value.amounts.netPayablePaise !== null) return false;
+  if (!statementAmountKeys.every(k => quantity(value.amounts[k]))) return false;
+  if (!object(value.completeness) || !Array.isArray(value.completeness.blockingReasons)) return false;
+  return true;
+}
+
+export async function salaryStatements(expectedSession: string, signal: AbortSignal): Promise<ProviderPayrollStatement[]> {
+  const config: SessionBoundConfig = { signal, timeout: 12000, expectedSession };
+  const response = await apiClient.get<{ data?: unknown }>(salaryRoot(apiClient.defaults.baseURL) + '/statements', config);
+  const data = response.data?.data;
+  if (!object(data) || !Array.isArray(data.statements) || !data.statements.every(isStatementDto)) {
+    throw new Error('Invalid salary statements response');
+  }
+  return data.statements;
+}
+
+export async function salaryStatementByMonth(periodKey: string, expectedSession: string, signal: AbortSignal): Promise<ProviderPayrollStatement> {
+  if (!/^\d{4}-\d{2}$/.test(periodKey)) throw new Error('Invalid payroll month');
+  const config: SessionBoundConfig = { signal, timeout: 12000, expectedSession };
+  const response = await apiClient.get<{ data?: unknown }>(salaryRoot(apiClient.defaults.baseURL) + '/statements/' + periodKey, config);
+  const data = response.data?.data;
+  if (!isStatementDto(data)) throw new Error('Invalid salary statement response');
+  return data;
+}

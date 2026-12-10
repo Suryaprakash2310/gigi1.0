@@ -78,6 +78,61 @@ test('salary API prefix works with configured origin, API root, and a trailing s
   assert.equal(api.salaryPath('https://example.test/proxy/api', 'progress'), '/provider/salary/targets/progress');
 });
 
+test('salaryStatements and salaryStatementByMonth validate safe draft DTOs and reject payable or malformed shapes', async () => {
+  const { client, api, calls } = fixture();
+  const validStmt = {
+    periodKey: '2027-01',
+    state: 'COMPLETE_SHADOW_DRAFT',
+    stale: false,
+    staleReasons: [],
+    revision: 1,
+    generatedAt: '2027-02-01T10:00:00.000Z',
+    payable: false,
+    netPayableImplemented: false,
+    verifiedServiceMinutes: 600,
+    amounts: {
+      currency: 'INR',
+      configuredMonthlyGuaranteePaise: 1000000,
+      proratedGuaranteePaise: 1000000,
+      postedServiceEarningsPaise: 1560000,
+      baseSalaryPaise: 1560000,
+      guaranteeTopUpPaise: 0,
+      incentivePaise: 200000,
+      approvedAllowancesPaise: 30000,
+      authorizedAdditionalEarningsPaise: 0,
+      draftGrossSalaryPaise: 1790000,
+      statutoryDeductionsPaise: null,
+      netPayablePaise: null,
+    },
+    completeness: {
+      state: 'COMPLETE_SHADOW_DRAFT',
+      monthClosed: true,
+      provisional: false,
+      blockingReasons: [],
+      pendingPostingMinutes: 0,
+      pendingAllowanceCount: 0,
+      pendingAdjustmentCount: 0,
+    },
+    allowancesSummary: [{ categoryKey: 'TRAVEL', amountPaise: 30000 }],
+    adjustmentsSummary: [],
+  };
+
+  client.data = { statements: [validStmt], nextCursor: null };
+  const list = await api.salaryStatements('sess-1', signal());
+  assert.equal(list.length, 1);
+  assert.equal(calls.at(-1).path, '/provider/salary/statements');
+  assert.equal(calls.at(-1).config.expectedSession, 'sess-1');
+
+  client.data = { ...validStmt, stale: true, staleReasons: ['ALLOWANCES_CHANGED'] };
+  const one = await api.salaryStatementByMonth('2027-01', 'sess-1', signal());
+  assert.equal(one.stale, true);
+  assert.equal(calls.at(-1).path, '/provider/salary/statements/2027-01');
+
+  client.data = { ...validStmt, payable: true };
+  await assert.rejects(() => api.salaryStatementByMonth('2027-01', 'sess-1', signal()), /Invalid salary statement/);
+  await assert.rejects(() => api.salaryStatementByMonth('invalid', 'sess-1', signal()), /Invalid payroll month/);
+});
+
 test('historical day, week and month requests use the exact selected IST date and period', async () => {
   const { client, api, calls } = fixture();
   for (const [key, row] of Object.entries(summary.periods)) {
