@@ -470,3 +470,87 @@ test('monthly screen aborts superseded reads and binds refreshes to the active s
   assert.equal(requests[2].signal.aborted, true);
   assert.equal(socket.listenerCount('connect'), 0);
 });
+
+test('salaryStatements validates S04-A approval fields, preserves backward compatibility, and rejects payable=true', async () => {
+  const baseStatement = {
+    periodKey: '2027-01',
+    state: 'COMPLETE_SHADOW_DRAFT',
+    stale: false,
+    staleReasons: [],
+    revision: 2,
+    generatedAt: '2027-02-01T10:00:00.000Z',
+    payable: false,
+    netPayableImplemented: false,
+    verifiedServiceMinutes: 2400,
+    amounts: {
+      currency: 'INR',
+      configuredMonthlyGuaranteePaise: 1000000,
+      proratedGuaranteePaise: 1000000,
+      postedServiceEarningsPaise: 1560000,
+      baseSalaryPaise: 1560000,
+      guaranteeTopUpPaise: 0,
+      incentivePaise: 200000,
+      approvedAllowancesPaise: 30000,
+      authorizedAdditionalEarningsPaise: 0,
+      draftGrossSalaryPaise: 1790000,
+      statutoryDeductionsPaise: null,
+      netPayablePaise: null,
+    },
+    completeness: {
+      state: 'COMPLETE',
+      monthClosed: true,
+      provisional: false,
+      blockingReasons: [],
+      pendingPostingMinutes: 0,
+      pendingAllowanceCount: 0,
+      pendingAdjustmentCount: 0,
+    },
+    allowancesSummary: [{ categoryKey: 'TRAVEL', amountPaise: 30000 }],
+    adjustmentsSummary: [],
+  };
+
+  const { client, api } = fixture();
+  client.data = {
+    statements: [
+      baseStatement,
+      {
+        ...baseStatement,
+        periodKey: '2026-12',
+        approvalStatus: 'APPROVED',
+        approvedGrossSalaryPaise: 1790000,
+        postApprovalDiscrepancy: true,
+        discrepancyReasons: ['LATE_LEDGER_POSTING'],
+        syntheticSettlementStatus: 'RECONCILED_SYNTHETIC',
+      },
+    ],
+  };
+
+  const list = await api.salaryStatements('sess-1', new AbortController().signal);
+  assert.equal(list.length, 2);
+  assert.equal(list[0].approvalStatus, undefined);
+  assert.equal(list[0].amounts.netPayablePaise, null);
+  assert.equal(list[1].approvalStatus, 'APPROVED');
+  assert.equal(list[1].approvedGrossSalaryPaise, 1790000);
+  assert.equal(list[1].postApprovalDiscrepancy, true);
+  assert.deepEqual(list[1].discrepancyReasons, ['LATE_LEDGER_POSTING']);
+  assert.equal(list[1].payable, false);
+  assert.equal(list[1].amounts.netPayablePaise, null);
+
+  client.data = { statements: [{ ...baseStatement, payable: true }] };
+  await assert.rejects(() => api.salaryStatements('sess-1', new AbortController().signal), /Invalid salary statements response/);
+
+  client.data = {
+    statements: [{
+      ...baseStatement,
+      amounts: { ...baseStatement.amounts, netPayablePaise: 1790000 },
+    }],
+  };
+  await assert.rejects(() => api.salaryStatements('sess-1', new AbortController().signal), /Invalid salary statements response/);
+
+  const screenSource = source('src/screens/profile/MonthlySalary.tsx');
+  assert.match(screenSource, /Net payable salary/);
+  assert.match(screenSource, /Salary paid/);
+  assert.match(screenSource, /Approved Gross \(Not Payable\)/);
+  assert.doesNotMatch(screenSource, /syntheticTransactionRef/);
+  assert.doesNotMatch(screenSource, /Paid ₹/);
+});

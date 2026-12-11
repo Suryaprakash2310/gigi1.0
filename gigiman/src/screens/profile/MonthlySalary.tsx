@@ -197,8 +197,25 @@ export default function MonthlySalary({ today, session, revision }: { today: str
               <Metric name="Approved allowances" value={paiseLabel(monthStatement.data.amounts.approvedAllowancesPaise)} />
               <Metric name="Additional earnings" value={paiseLabel(monthStatement.data.amounts.authorizedAdditionalEarningsPaise)} />
               <Metric name="Draft gross salary" value={paiseLabel(monthStatement.data.amounts.draftGrossSalaryPaise)} />
+              {monthStatement.data.approvalStatus && (
+                <Metric name="Approval status" value={
+                  monthStatement.data.approvalStatus === 'APPROVED' ? 'Approved Gross (Not Payable)'
+                  : monthStatement.data.approvalStatus === 'PENDING_APPROVAL' ? 'Pending Approval'
+                  : monthStatement.data.approvalStatus === 'REJECTED' ? 'Returned for Review'
+                  : 'Draft (Not Submitted)'
+                } />
+              )}
+              {monthStatement.data.approvedGrossSalaryPaise !== undefined && monthStatement.data.approvedGrossSalaryPaise !== null && (
+                <Metric name="Approved gross salary" value={paiseLabel(monthStatement.data.approvedGrossSalaryPaise)} />
+              )}
               <Metric name="Net payable salary" value="Unavailable (Not yet enabled)" />
+              <Metric name="Salary paid" value="Unavailable" />
             </View>
+            {monthStatement.data.postApprovalDiscrepancy && (
+              <Text style={styles.body}>
+                Post-approval discrepancy under review{monthStatement.data.discrepancyReasons?.length ? `: ${monthStatement.data.discrepancyReasons.map(label).join(', ')}` : '.'}
+              </Text>
+            )}
             {monthStatement.data.completeness.blockingReasons.length > 0 && (
               <Text style={styles.body}>
                 Pending evidence: {monthStatement.data.completeness.blockingReasons.map(label).join(', ')}

@@ -351,6 +351,11 @@ export type ProviderPayrollStatement = {
   };
   allowancesSummary: { categoryKey: string; amountPaise: number }[];
   adjustmentsSummary: { amountPaise: number }[];
+  approvalStatus?: 'NOT_SUBMITTED' | 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  approvedGrossSalaryPaise?: Quantity;
+  postApprovalDiscrepancy?: boolean;
+  discrepancyReasons?: string[];
+  syntheticSettlementStatus?: string;
 };
 
 const statementAmountKeys = [
@@ -369,6 +374,11 @@ function isStatementDto(value: unknown): value is ProviderPayrollStatement {
   if (value.amounts.statutoryDeductionsPaise !== null || value.amounts.netPayablePaise !== null) return false;
   if (!statementAmountKeys.every(k => quantity(value.amounts[k]))) return false;
   if (!object(value.completeness) || !Array.isArray(value.completeness.blockingReasons)) return false;
+  if (value.approvalStatus !== undefined && !['NOT_SUBMITTED', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED'].includes(String(value.approvalStatus))) return false;
+  if (value.approvedGrossSalaryPaise !== undefined && !quantity(value.approvedGrossSalaryPaise)) return false;
+  if (value.postApprovalDiscrepancy !== undefined && typeof value.postApprovalDiscrepancy !== 'boolean') return false;
+  if (value.discrepancyReasons !== undefined && (!Array.isArray(value.discrepancyReasons) || !value.discrepancyReasons.every(r => typeof r === 'string'))) return false;
+  if (value.syntheticSettlementStatus !== undefined && typeof value.syntheticSettlementStatus !== 'string') return false;
   return true;
 }
 
