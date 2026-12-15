@@ -1,3 +1,4 @@
+import { requireRazorpay } from "../utils/constant/razorzay.constant";
 import api from "./client";
 
 export interface CommissionStatusResponse {
@@ -21,7 +22,8 @@ export const getCommissionStatusApi = () => {
   return api.get<CommissionStatusResponse>("/commission/status");
 };
 
-export const rechargeCommissionApi = () => {
+export const rechargeCommissionApi = async () => {
+  requireRazorpay();
   return api.post<CommissionRechargeResponse>("/commission/recharge");
 };
 

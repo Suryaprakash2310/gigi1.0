@@ -1,3 +1,4 @@
+import { RAZORPAY_ENABLED, PAYMENT_UNAVAILABLE } from "@/utils/constant/razorzay.constant";
 import React, { useState } from "react";
 import {
   StyleSheet,
@@ -27,6 +28,15 @@ export const AddMoneyScreen: React.FC = () => {
   const [checkoutHTML, setCheckoutHTML] = useState<string | null>(null);
 
   const { refreshBalance, refreshTransactions } = useWallet();
+
+  if (!RAZORPAY_ENABLED) {
+    return (
+      <Screen>
+        <AppHeader title="Wallet" />
+        <AppText>{PAYMENT_UNAVAILABLE}</AppText>
+      </Screen>
+    );
+  }
 
   const handleProceed = async () => {
     const amt = Number(amount);

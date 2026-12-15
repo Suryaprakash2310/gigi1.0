@@ -35,9 +35,6 @@
     "extra": {
       "eas": {
         "projectId": "037837e5-1ba0-42b6-bd23-db0fdc006484"
-      },
-      "extra": {
-        "RZ_KEY_ID": "rzp_test_Rozlevr5lLPDR9"
       }
     },
     "plugins": [

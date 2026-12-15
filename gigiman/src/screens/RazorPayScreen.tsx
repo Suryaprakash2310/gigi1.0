@@ -1,12 +1,12 @@
-import React from "react";
-import { View, ActivityIndicator, Alert } from "react-native";
+import React, { useEffect } from "react";
+import { View, Text, ActivityIndicator, Alert } from "react-native";
 import { WebView } from "react-native-webview";
 
 import { useNavigation, useRoute } from "@react-navigation/native";
 import { paymentSuccessApi } from "@/api/payment.api";
 import { injectRazorpayData } from "@/utils/razorpayInjector";
 import { razorpayHTML } from "@/utils/razorpayTemplate";
-import { RZ_KEY_ID } from "@/utils/constant/razorzay.constant";
+import { RZ_KEY_ID, RAZORPAY_ENABLED, PAYMENT_UNAVAILABLE } from "@/utils/constant/razorzay.constant";
 import { useProviderBooking } from "@/context/ProviderBookingContext";
 
 export default function RazorpayScreen() {
@@ -14,8 +14,22 @@ export default function RazorpayScreen() {
   const route = useRoute<any>();
   const { resetBookingState } = useProviderBooking();
 
-  const { bookingId, amount, orderId } = route.params;
+  const { bookingId, amount, orderId } = route.params ?? {};
 
+  useEffect(() => {
+    if (!RAZORPAY_ENABLED) {
+      Alert.alert("Payment unavailable", PAYMENT_UNAVAILABLE);
+      if (navigation.canGoBack()) navigation.goBack();
+    }
+  }, [navigation]);
+
+  if (!RAZORPAY_ENABLED) {
+    return (
+      <View style={{ flex: 1, justifyContent: "center" }}>
+        <Text>{PAYMENT_UNAVAILABLE}</Text>
+      </View>
+    );
+  }
 
   const html = injectRazorpayData(
     razorpayHTML,

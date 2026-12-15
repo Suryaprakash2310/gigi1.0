@@ -13,7 +13,15 @@
     },
     
     "production": {
-      "autoIncrement": true
+      "environment": "production",
+      "env": {
+        "GIGIMAN_REQUIRE_PRODUCTION_ENV": "1"
+      },
+      "autoIncrement": true,
+      "credentialsSource": "remote",
+      "android": {
+        "buildType": "app-bundle"
+      }
     }
   },
   "submit": {

@@ -1,3 +1,4 @@
+import { RAZORPAY_ENABLED, PAYMENT_UNAVAILABLE } from "@/utils/constant/razorzay.constant";
 import React, { useEffect, useState, useContext, useRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle } from 'react-native-svg';
@@ -267,7 +268,7 @@ export const EmpBookingScreen = () => {
   };
 
   const handleRazorpayPayment = async () => {
-    if (isSubmitting || method !== 'LEGACY') return;
+    if (!RAZORPAY_ENABLED || !bookingId || isSubmitting || method !== 'LEGACY' || isFullPayment) return;
     try {
       setIsSubmitting(true);
       const paymentAmount = advancePaid > 0 ? remainingAmount : totalCost;
@@ -288,7 +289,7 @@ export const EmpBookingScreen = () => {
   };
 
   const handleDirectComplete = async () => {
-    if (isSubmitting || !bookingId || method !== 'LEGACY') return;
+    if (!isFullPayment || isSubmitting || !bookingId || method !== 'LEGACY') return;
     try {
       setIsSubmitting(true);
       const res = await paymentSuccessApi({
@@ -2389,20 +2390,22 @@ export const EmpBookingScreen = () => {
                             <Ionicons name="chevron-forward" size={18} color="#166534" style={{ marginLeft: 'auto' }} />
                           </TouchableOpacity>
 
-                          <TouchableOpacity
-                            style={[styles.paymentButton, styles.onlineButton]}
-                            onPress={handleRazorpayPayment}
-                            disabled={isSubmitting}
-                            activeOpacity={0.8}
-                          >
-                            <View style={styles.paymentIconCircle}>
-                              <Ionicons name="card-outline" size={22} color="#1e40af" />
-                            </View>
-                            <Text style={[styles.paymentButtonText, { color: '#1e40af' }]}>
-                              {advancePaid > 0 ? `Pay Remaining Online: ₹${remainingAmount}` : `Pay Online & Complete: ₹${totalCost}`}
-                            </Text>
-                            <Ionicons name="chevron-forward" size={18} color="#1e40af" style={{ marginLeft: 'auto' }} />
-                          </TouchableOpacity>
+                          {RAZORPAY_ENABLED ? (
+                            <TouchableOpacity
+                              style={[styles.paymentButton, styles.onlineButton]}
+                              onPress={handleRazorpayPayment}
+                              disabled={isSubmitting}
+                              activeOpacity={0.8}
+                            >
+                              <View style={styles.paymentIconCircle}>
+                                <Ionicons name="card-outline" size={22} color="#1e40af" />
+                              </View>
+                              <Text style={[styles.paymentButtonText, { color: '#1e40af' }]}>
+                                {advancePaid > 0 ? `Pay Remaining Online: ₹${remainingAmount}` : `Pay Online & Complete: ₹${totalCost}`}
+                              </Text>
+                              <Ionicons name="chevron-forward" size={18} color="#1e40af" style={{ marginLeft: 'auto' }} />
+                            </TouchableOpacity>
+                          ) : <Text>{PAYMENT_UNAVAILABLE}</Text>}
                         </>
                       )}
                     </View>

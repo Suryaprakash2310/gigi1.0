@@ -39,22 +39,7 @@ export const WalletHomeScreen: React.FC = () => {
           loading={loadingBalance}
         />
 
-        {/* Actions */}
-        <View style={styles.actions}>
-          <TouchableOpacity
-            style={styles.primaryBtn}
-            onPress={() => navigation.navigate("AddMoneyScreen")}
-          >
-            <AppText style={styles.primaryText}>Add Money</AppText>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.secondaryBtn}
-            onPress={() => navigation.navigate("WithdrawMoneyScreen")}
-          >
-            <AppText style={styles.secondaryText}>Withdraw</AppText>
-          </TouchableOpacity>
-        </View>
+        <AppText>Wallet top-ups and withdrawals are temporarily unavailable.</AppText>
 
         {/* Transactions header */}
         <View style={styles.txHeader}>

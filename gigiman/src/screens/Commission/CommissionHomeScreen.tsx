@@ -1,3 +1,4 @@
+import { RAZORPAY_ENABLED, PAYMENT_UNAVAILABLE } from "@/utils/constant/razorzay.constant";
 import React, { useEffect, useRef } from "react";
 import { 
   View, 
@@ -47,7 +48,7 @@ export default function CommissionHomeScreen() {
   const navigation = useNavigation<NavigationProp>();
   const { status, loading, error, fetchStatus } = useCommission();
 
-  const handlePayPress = () => navigation.navigate("PayCommission");
+  const handlePayPress = () => RAZORPAY_ENABLED && navigation.navigate("PayCommission");
 
   if (loading && !status) {
     return (
@@ -138,9 +139,9 @@ export default function CommissionHomeScreen() {
       {/* Sticky Bottom Actions */}
       <View style={styles.bottomContainer}>
         <TouchableOpacity 
-          style={[styles.payCTA, isHealthy && styles.payCTADisabled]} 
+          style={[styles.payCTA, (isHealthy || !RAZORPAY_ENABLED) && styles.payCTADisabled]}
           onPress={handlePayPress}
-          disabled={isHealthy}
+          disabled={isHealthy || !RAZORPAY_ENABLED}
           activeOpacity={0.8}
         >
           <AppText style={styles.payCTAText}>
@@ -151,7 +152,7 @@ export default function CommissionHomeScreen() {
         
         <View style={styles.trustContainer}>
           <MaterialCommunityIcons name="shield-lock" size={16} color="#888" />
-          <AppText style={styles.trustText}>Secure payment via Razorpay</AppText>
+          <AppText style={styles.trustText}>{RAZORPAY_ENABLED ? "Secure payment via Razorpay" : PAYMENT_UNAVAILABLE}</AppText>
           <AppText style={styles.trustDot}>•</AppText>
           <AppText style={styles.trustText}>Instant Setup</AppText>
         </View>

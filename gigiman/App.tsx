@@ -1,3 +1,4 @@
+import { SALARY_LOCAL } from "@/utils/config/env";
 import React from 'react';
 import { AuthProvider } from './src/context/AuthContext';
 import RootNavigator from './src/navigation/RootNavigator';
@@ -12,6 +13,8 @@ import { NotificationListener } from '@/listeners/NotificationListener';
 import { ProviderBookingProvider } from '@/context/ProviderBookingContext';
 import { ToolShopProvider } from '@/context/ToolShopContext';
 
+const SessionSocket = SALARY_LOCAL ? React.Fragment : SocketProvider;
+
 export default function App() {
   return (
     <ThemeProvider>
@@ -19,16 +22,16 @@ export default function App() {
         <ProfileProvider>
           <BookingHistoryProvider>
             <WalletProvider>
-              <SocketProvider>
+              <SessionSocket>
                 <ToolShopProvider>
                   <ProviderBookingProvider>
-                    <NotificationListener />
+                    {!SALARY_LOCAL && <NotificationListener />}
                     <BottomSheetProvider>
                       <RootNavigator />
                     </BottomSheetProvider>
                   </ProviderBookingProvider>
                 </ToolShopProvider>
-              </SocketProvider>
+              </SessionSocket>
             </WalletProvider>
           </BookingHistoryProvider>
         </ProfileProvider>

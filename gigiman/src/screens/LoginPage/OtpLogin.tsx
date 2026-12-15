@@ -1,3 +1,4 @@
+import { SALARY_LOCAL } from "@/utils/config/env";
 import React, { useRef, useState, useContext, useEffect } from 'react';
 import {
   View, Text, StyleSheet, KeyboardAvoidingView, Platform,
@@ -36,6 +37,7 @@ export default function OtpLoginScreen() {
 
   // ⚡ Auto-verification listener (automatically triggers when Google Play Services auto-retrieves SMS)
   useEffect(() => {
+    if (SALARY_LOCAL) return;
     const unsubscribe = onAuthStateChanged(getAuth(), async (user) => {
       if (user && (user.phoneNumber === `+91${phone}` || user.phoneNumber?.replace(/\s+/g, '') === `+91${phone}`)) {
         if (isConfirming.current) return;
@@ -76,6 +78,12 @@ export default function OtpLoginScreen() {
     try {
       setLoading(true);
 
+      if (SALARY_LOCAL) {
+        const res = await AuthAPI.verifySalaryCode(phone, otp);
+        if (!res.token || res.role !== UserRole.SINGLE_EMPLOYEE) throw new Error('Invalid local login');
+        await login(res.role, res.token, res.id);
+        return;
+      }
       const activeConfirmation = confirmation || getConfirmationResult();
       if (!activeConfirmation) {
         throw new Error("Verification session has expired. Please tap 'Resend' to get a new code.");
@@ -107,7 +115,7 @@ export default function OtpLoginScreen() {
       Alert.alert('Login Successful ✅', `Welcome ${res.role}`);
 
     } catch (error: any) {
-      console.error('Verify OTP error:', error);
+      if (!SALARY_LOCAL) console.error('Verify OTP error:', error);
       const status = error?.response?.status;
       const backendMsg = error?.response?.data?.message;
 
@@ -138,6 +146,7 @@ export default function OtpLoginScreen() {
   const handleResend = async () => {
     try {
       setLoading(true);
+      if (SALARY_LOCAL) { await AuthAPI.sendOtp(phone); otpRef.current?.reset(); return; }
       const authInstance = getAuth();
       const newConfirmation = await signInWithPhoneNumber(authInstance, `+91${phone}`);
       setConfirmationResult(newConfirmation as any);

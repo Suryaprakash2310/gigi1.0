@@ -76,3 +76,10 @@ yarn-error.*
 *.tsbuildinfo
 
 # @end expo-cli
+
+# IDE
+.idea/
+
+# generated native folders (Expo CNG / EAS prebuild)
+/ios
+/android

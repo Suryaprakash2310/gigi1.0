@@ -1,3 +1,4 @@
+import { RAZORPAY_ENABLED, PAYMENT_UNAVAILABLE } from "@/utils/constant/razorzay.constant";
 import React, { useState } from "react";
 import { useNavigation } from "@react-navigation/native";
 import {
@@ -24,6 +25,15 @@ export const WithdrawMoneyScreen: React.FC = () => {
   const { refreshBalance, refreshTransactions,kycStatus, balance } = useWallet();
   const navigation = useNavigation<any>();
   
+
+  if (!RAZORPAY_ENABLED) {
+    return (
+      <Screen>
+        <AppHeader title="Wallet" />
+        <AppText>{PAYMENT_UNAVAILABLE}</AppText>
+      </Screen>
+    );
+  }
 
   const handleWithdraw = async () => {
     const amt = Number(amount);

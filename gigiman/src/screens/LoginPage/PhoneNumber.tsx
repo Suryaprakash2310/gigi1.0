@@ -1,3 +1,4 @@
+import { SALARY_LOCAL } from "@/utils/config/env";
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, Image, KeyboardAvoidingView, Platform, TouchableWithoutFeedback, Keyboard, Dimensions, Alert } from 'react-native';
 import CustomButton from '../../components/Bottom';
@@ -38,6 +39,7 @@ export default function PhoneNumberScreen() {
       setLoading(true);
       // 1. Verify existence with backend
       await AuthAPI.sendOtp(phone);
+      if (SALARY_LOCAL) { navigation.navigate('otp', { phone }); return; }
 
       // 2. Trigger Firebase SMS OTP
       if (Platform.OS === 'web') {

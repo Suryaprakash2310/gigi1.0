@@ -1,3 +1,5 @@
+import { SALARY_LOCAL } from "@/utils/config/env";
+import { setLocalSalaryToken } from "@/api/client";
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import React, { useState, useEffect, createContext, ReactNode } from 'react';
 import axios from 'axios';
@@ -7,6 +9,7 @@ import { clearRegisteredPushToken } from '@/utils/notification.utils';
 import { pendingDeliveryKey } from '@/api/providerCompletion';
 
 async function clearStoredSession() {
+  if (SALARY_LOCAL) { setLocalSalaryToken(null); return; }
   await AsyncStorage.multiRemove([
     'userToken', 'userRole', 'providerId', 'activeBookingId', 'otpVerified', 'token', 'employeeId', pendingDeliveryKey,
   ]);
@@ -47,6 +50,7 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
 
   // Load stored user details when app starts
   useEffect(() => {
+    if (SALARY_LOCAL) { setIsLoading(false); return; }
     const loadAuthData = async () => {
       const startTime = Date.now();
       try {
@@ -95,6 +99,12 @@ export const AuthProvider = ({ children }: AuthProviderProps) => {
         throw new Error("Invalid login data");
       }
 
+      if (SALARY_LOCAL) {
+        setLocalSalaryToken(token);
+        setUserToken(token);
+        setUserRole(role);
+        return;
+      }
       await AsyncStorage.setItem("userToken", token);
       await AsyncStorage.setItem("userRole", role);
 

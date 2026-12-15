@@ -1,3 +1,4 @@
+import { requireRazorpay } from "../utils/constant/razorzay.constant";
 import apiClient from "./client";
 
 export interface WalletBalanceResponse {
@@ -53,6 +54,7 @@ export const WalletAPI = {
   },
 
   createAddMoneyOrder: async (amount: number): Promise<CreateOrderResponse> => {
+    requireRazorpay();
     const res = await apiClient.post<CreateOrderResponse>("/wallet/add-money", {
       amount,
     });
@@ -69,6 +71,7 @@ export const WalletAPI = {
   },
 
   withdrawMoney: async (amount: number): Promise<WithdrawResponse> => {
+    requireRazorpay();
     const res = await apiClient.post<WithdrawResponse>("/wallet/withdraw", {
       amount,
     });

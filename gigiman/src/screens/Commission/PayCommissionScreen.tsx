@@ -8,7 +8,7 @@ import { AppText } from "@/components/ui/Text";
 import { theme } from "../../theme/theme";
 import { injectRazorpayData } from "../../utils/razorpayInjector";
 import { razorpayHTML } from "../../utils/razorpayTemplate";
-import { RZ_KEY_ID } from "../../utils/constant/razorzay.constant"; // Adjusted path based on RazorPayScreen
+import { RZ_KEY_ID, RAZORPAY_ENABLED, PAYMENT_UNAVAILABLE } from "@/utils/constant/razorzay.constant";
 
 type CommissionStackParamList = {
   CommissionHome: undefined;
@@ -27,6 +27,8 @@ export default function PayCommissionScreen() {
 
   const totalUnpaid = status?.totalUnpaid || 0;
 
+  if (!RAZORPAY_ENABLED) return <View style={styles.container}><AppText>{PAYMENT_UNAVAILABLE}</AppText></View>;
+
   const handlePay = async () => {
     if (totalUnpaid <= 0) {
       Alert.alert("No Dues", "You do not have any pending commission to pay.");
@@ -36,9 +38,10 @@ export default function PayCommissionScreen() {
     try {
       const data = await recharge();
       if (data && data.success && data.order) {
+        const razorpayKey = data.order.key || RZ_KEY_ID;
         const html = injectRazorpayData(
           razorpayHTML,
-          RZ_KEY_ID,
+          razorpayKey,
           data.order.amount,
           data.order.id
         );

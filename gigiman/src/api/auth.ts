@@ -1,3 +1,4 @@
+import { SALARY_LOCAL } from "@/utils/config/env";
 import apiClient from './client';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
@@ -20,6 +21,11 @@ export const AuthAPI = {
     return res.data;
   },
 
+  verifySalaryCode: async (phoneNo: string, localSalaryCode: string) => {
+    if (!SALARY_LOCAL) throw new Error('Local verification disabled');
+    const { data } = await apiClient.post<VerifyOtpResponse>('/auth/verify-otp', { phoneNo, localSalaryCode });
+    return data;
+  },
   verifyOtp: async (phoneNo: string, firebaseToken: string) => {
     const res = await apiClient.post<VerifyOtpResponse>('/auth/verify-otp', { phoneNo, firebaseToken });
 

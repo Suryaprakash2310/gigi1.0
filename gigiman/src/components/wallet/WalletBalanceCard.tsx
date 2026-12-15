@@ -48,7 +48,6 @@ export const WalletBalanceCard: React.FC<Props> = ({
       )}
 
       {/* Trust footer */}
-      <AppText style={styles.sub}>Secure payments powered by Razorpay</AppText>
     </Card>
   );
 };
