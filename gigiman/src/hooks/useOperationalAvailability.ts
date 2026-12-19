@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import {
-  availabilityFailure, OperationalAvailability, operationalAvailabilityApi,
+  availabilityFailure, type AvailabilityFailure, OperationalAvailability, operationalAvailabilityApi,
 } from '@/api/operationalAvailability.api';
 import { socket } from '@/socket/socket';
 import { nextAvailabilityBoundary, registrationRetryDelays, ShiftWindow } from '@/utils/availabilityFreshness';
@@ -18,6 +18,7 @@ export function useOperationalAvailability(
   const [loading, setLoading] = useState(false);
   const [pending, setPending] = useState(false);
   const [message, setMessage] = useState<string>();
+  const [messageKey, setMessageKey] = useState<string>();
   const [needsReview, setNeedsReview] = useState(false);
   const [stale, setStale] = useState(false);
   const [windows, setWindows] = useState<ShiftWindow[]>([]);
@@ -80,6 +81,7 @@ export function useOperationalAvailability(
       reviewRequired.current = false;
       setNeedsReview(false);
       setMessage(undefined);
+      setMessageKey(undefined);
       return next;
     }).catch(async cause => {
       if (!current() || requestedFreshness !== freshness.current) return undefined;
@@ -95,11 +97,15 @@ export function useOperationalAvailability(
         reviewRequired.current = false;
         setNeedsReview(false);
         setMessage(undefined);
+        setMessageKey(undefined);
         if (shouldRestore) {
           try {
             await syncLegacy();
           } catch {
-            if (current()) setMessage('Could not sync the legacy working mode.');
+            if (current()) {
+              setMessage('Could not sync the legacy working mode.');
+              setMessageKey(undefined);
+            }
           }
         }
       } else {
@@ -109,6 +115,7 @@ export function useOperationalAvailability(
         }
         setStale(true);
         setMessage(failure.message);
+        setMessageKey(failure.messageKey);
       }
       return undefined;
     }).finally(() => {
@@ -137,6 +144,7 @@ export function useOperationalAvailability(
     setAvailability(undefined);
     latest.current = undefined;
     setMessage(undefined);
+    setMessageKey(undefined);
     setPending(false);
     setLoading(false);
     setStale(false);
@@ -232,32 +240,50 @@ export function useOperationalAvailability(
     };
   }, [invalidate, mode, refresh, session, windows]);
 
-  const update = async (online: boolean) => {
+  const update = async (online: boolean): Promise<{ ok: boolean; failure?: AvailabilityFailure }> => {
     if (!session || locked.current || read.current || reviewRequired.current || modeRef.current !== 'v2' ||
-        !latest.current || latest.current.onlineIntent === online) return;
+        !latest.current) {
+      return { ok: false };
+    }
+    if (latest.current.onlineIntent === online) {
+      if (online && !latest.current.eligible && latest.current.eligibilityReason) {
+        const failure = availabilityFailure({
+          response: { status: 409, data: { message: `Cannot go online: ${latest.current.eligibilityReason}` } },
+        });
+        setMessage(failure.message);
+        setMessageKey(failure.messageKey);
+        return { ok: false, failure };
+      }
+      return { ok: true };
+    }
     locked.current = true;
     setPending(true);
     setMessage(undefined);
+    setMessageKey(undefined);
     const writeFreshness = freshness.current;
     const owner = lifecycle.current;
     const isCurrent = () => sessionRef.current === session && owner === lifecycle.current;
     try {
       const next = await operationalAvailabilityApi.update(online);
       if (isCurrent()) apply(next, writeFreshness !== freshness.current);
+      return { ok: true };
     } catch (cause) {
-      if (!isCurrent()) return;
+      if (!isCurrent()) return { ok: false };
       const failure = availabilityFailure(cause);
       const next = await refresh(false, true);
-      if (!isCurrent()) return;
+      if (!isCurrent()) return { ok: false };
       if (failure.uncertain) {
         if (modeRef.current === 'v2' && next?.onlineIntent !== online) {
           reviewRequired.current = true;
           setNeedsReview(true);
           setMessage('Online intent could not be confirmed. Refresh before trying again.');
+          setMessageKey('availErrUncertainBody');
         }
       } else if (!failure.disabled) {
         setMessage(failure.message);
+        setMessageKey(failure.messageKey);
       }
+      return { ok: false, failure };
     } finally {
       if (isCurrent()) {
         locked.current = false;
@@ -270,5 +296,5 @@ export function useOperationalAvailability(
     }
   };
 
-  return { mode, availability, loading, pending, message, needsReview, stale, refresh, refreshAfterReservationChange, update, setWindows };
+  return { mode, availability, loading, pending, message, messageKey, needsReview, stale, refresh, refreshAfterReservationChange, update, setWindows };
 }

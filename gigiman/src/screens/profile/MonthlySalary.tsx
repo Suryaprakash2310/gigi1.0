@@ -1,9 +1,17 @@
+import {
+  buildPermittedMonths,
+  compactTime,
+  formatMonthName,
+  localDate,
+  resolveSalaryMonthDate,
+  shiftMonthKey,
+} from '@/screens/EmpDashboard/dashboardState';
 import React, { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, AppState, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, AppState, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import { socket } from '@/socket/socket';
 import {
-  salaryMonthDate, minutesLabel, paiseLabel, salaryError, salaryMessages,
+  minutesLabel, paiseLabel, salaryError, salaryMessages,
   salaryGuaranteeSummary, salaryMonthlyEstimate, salaryStatements, salaryStatementByMonth,
   type ProviderPayrollStatement, type SalaryError,
 } from '@/api/salary.api';
@@ -14,10 +22,10 @@ const friendly: Record<string, string> = {
   UNCONFIGURED: 'Guarantee policy is not configured',
   DISABLED_BY_POLICY: 'Guarantee is disabled by policy',
   NOT_CONFIGURED: 'Incentives have not been configured',
-  PENDING_EVIDENCE: 'Waiting for eligibility or financial evidence',
+  PENDING_EVIDENCE: 'Waiting for checks',
   PENDING_REVIEW: 'Waiting for review',
   PROVISIONAL: 'Provisional estimate',
-  COMPLETE_SHADOW_ESTIMATE: 'Complete shadow estimate',
+  COMPLETE_SHADOW_ESTIMATE: 'Estimate ready',
   ACHIEVED_PROVISIONALLY: 'Reached in the current estimate',
   SHADOW_ESTIMATE: 'Eligibility based on observed evidence',
   ELIGIBLE: 'Eligible', INELIGIBLE: 'Ineligible', PENDING: 'Pending',
@@ -77,30 +85,45 @@ function useMonthlyRead<T>(read: (date: string, session: string, signal: AbortSi
 }
 
 function Metric({ name, value }: { name: string; value: string | number | null | undefined }) {
-  return <View style={styles.metric}><Text style={styles.body}>{name}</Text>
+  return <View style={styles.metric}><Text style={styles.metricLabel}>{name}</Text>
     <Text style={styles.value}>{value ?? 'Unavailable'}</Text></View>;
 }
-function ReadState({ loading, error, retry }: { loading: boolean; error?: SalaryError; retry: () => void }) {
+
+function ReadState({ loading, error, retry, translate }: { loading: boolean; error?: SalaryError; retry: () => void; translate?: (key: string) => string }) {
   if (loading) return <ActivityIndicator accessibilityLabel="Loading monthly salary estimate" color={theme.colors.primary} />;
   if (!error) return null;
-  return <View>
-    <Text style={styles.body}>{error === 'disabled' ? 'Monthly salary estimates are turned off.' : salaryMessages[error]}</Text>
-    {(error === 'temporary' || error === 'unavailable' || error === 'range') &&
-      <Pressable accessibilityRole="button" onPress={retry}><Text style={styles.action}>Retry</Text></Pressable>}
+  const text = error === 'disabled'
+    ? (translate ? translate('stateDisabledTitle') : 'Monthly salary estimates are turned off.')
+    : error === 'temporary'
+      ? (translate ? translate('stateNetworkBody') : salaryMessages[error])
+      : salaryMessages[error];
+  return <View style={styles.stateBox}>
+    <Text style={styles.body}>{text}</Text>
+    {(error === 'temporary' || error === 'unavailable' || error === 'range') && (
+      <Pressable accessibilityRole="button" onPress={retry} style={styles.retryPill}>
+        <Text style={styles.retryText}>{translate ? translate('retry') : 'Retry'}</Text>
+      </Pressable>
+    )}
   </View>;
 }
 
-export default function MonthlySalary({ today, session, revision }: { today: string; session: string; revision: string }) {
-  const [month, setMonth] = useState('');
+export default function MonthlySalary({ today, session, revision, language = 'en', translate, milestonesOnly }: {
+  today: string; session: string; revision: string; language?: string; translate?: (key: string) => string; milestonesOnly?: boolean;
+}) {
+  const tr = (key: string, fallback: string) => (translate ? translate(key) : fallback);
+  const currentMonthKey = today.slice(0, 7);
   const [selected, setSelected] = useState<string>();
-  const [invalid, setInvalid] = useState(false);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const date = selected ?? today;
-  const showMonth = () => {
-    const chosen = salaryMonthDate(month, today);
-    if (!chosen) { setInvalid(true); return; }
-    setInvalid(false);
+  const activeMonthKey = date.slice(0, 7);
+
+  const selectMonthKey = (monthKey: string) => {
+    const chosen = resolveSalaryMonthDate(monthKey, today);
+    if (!chosen) return;
     setSelected(chosen === today ? undefined : chosen);
+    setPickerOpen(false);
   };
+
   const [expanded, setExpanded] = useState(false);
   const [showStatements, setShowStatements] = useState(false);
   const estimate = useMonthlyRead(salaryMonthlyEstimate, date, session, revision, true);
@@ -109,29 +132,151 @@ export default function MonthlySalary({ today, session, revision }: { today: str
     (_d, s, sig) => salaryStatements(s, sig),
     date, session, revision, showStatements,
   );
-  const activeMonthKey = date.slice(0, 7);
   const monthStatement = useMonthlyRead<ProviderPayrollStatement>(
     (d, s, sig) => salaryStatementByMonth(d.slice(0, 7), s, sig),
     date, session, revision, showStatements,
   );
+
   const data = estimate.data;
   const row = data?.throughDate;
   const guarantee = row?.guarantee;
   const rules = row?.incentives.rules.filter(rule => rule.includedInMonth) ?? [];
+
+  if (milestonesOnly && translate) {
+    const milestones = rules.filter(rule => rule.kind === 'MONTHLY_SLAB');
+    const duration = (n?: number | null) => compactTime(n, language, translate('unavailable'));
+    const state = (status: string) => {
+      if (status === 'ACHIEVED_PROVISIONALLY') return translate('provisional');
+      if (status === 'ELIGIBLE') return translate('eligible');
+      if (status === 'INELIGIBLE') return translate('ineligible');
+      if (status.startsWith('PENDING')) return translate('pending');
+      if (['UNAVAILABLE', 'UNCONFIGURED', 'NOT_CONFIGURED', 'DISABLED_BY_POLICY'].includes(status)) return translate('unavailable');
+      return label(status);
+    };
+    const emptyReason = data?.reasonCodes?.includes('NO_ACTIVE_ENROLLMENT') || data?.reasonCodes?.includes('NO_PILOT_COVERAGE')
+      ? translate('stateNoEnrollmentBody')
+      : data?.reasonCodes?.some(code => ['MIXED_OR_MISSING_MONTH_TERMS', 'PINNED_TERMS_UNAVAILABLE'].includes(code))
+        ? translate('stateMissingCalendarBody')
+        : state(row?.incentives.status?.startsWith('PENDING') ? row.incentives.status : 'UNAVAILABLE');
+    return <View style={styles.card}>
+      <Text style={styles.title}>{translate('bonus')}</Text>
+      <ReadState {...estimate} translate={translate} />
+      {!estimate.loading && !estimate.error && !milestones.length &&
+        <Text style={styles.body}>{emptyReason}</Text>}
+      {milestones.map((rule, index) => <View key={index} style={styles.bonus}>
+        <View style={styles.milestoneHeader}>
+          <Text style={styles.milestoneState}>{state(rule.status)}</Text>
+          <Text style={styles.value}>
+            {translate('bonusEstimate')} · {rule.estimatedRulePaise == null ? translate('unavailable') : paiseLabel(rule.estimatedRulePaise)}
+          </Text>
+        </View>
+        <View style={styles.step}>
+          <View style={[styles.dot, rule.achievedMilestoneMinutes != null && styles.reached]} />
+          <Text style={styles.stepLabel}>{translate('achieved')} · {duration(rule.achievedMilestoneMinutes)}</Text>
+        </View>
+        <View style={styles.step}>
+          <View style={styles.dot} />
+          <Text style={styles.stepLabel}>{translate('milestone')} · {duration(rule.nextMilestoneMinutes)}</Text>
+        </View>
+        {rule.remainingMinutes != null && (
+          <Text style={styles.remainingTag}>{translate('left')} · {duration(rule.remainingMinutes)}</Text>
+        )}
+      </View>)}
+      {!!milestones.length && <Text style={styles.mutedText}>{translate('highest')}</Text>}
+    </View>;
+  }
+
+  const prevMonthKey = shiftMonthKey(activeMonthKey, -1);
+  const nextMonthKey = shiftMonthKey(activeMonthKey, 1);
+  const canStepPrev = !!prevMonthKey && prevMonthKey >= '2024-01' && !!resolveSalaryMonthDate(prevMonthKey, today);
+  const canStepNext = !!nextMonthKey && !!resolveSalaryMonthDate(nextMonthKey, today);
+  const statementMonthKeys = (statementList.data ?? []).map(item => item.periodKey);
+  const monthOptions = buildPermittedMonths(today, 18, statementMonthKeys, '2024-01');
+  const activeMonthLabel = formatMonthName(activeMonthKey, language);
+
   return <View style={styles.card}>
-    <Text style={styles.title}>Estimated monthly salary</Text>
-    <Text style={styles.total}>{paiseLabel(row?.estimatedMonthlySalaryPaise)}</Text>
-    <Text style={styles.body}>{date.slice(0, 7)} · Through {date} IST · Shadow estimate</Text>
-    <View style={styles.row}>
-      <TextInput accessibilityLabel="Historical month in YYYY-MM format" placeholder="YYYY-MM" value={month}
-        onChangeText={setMonth} maxLength={7} style={styles.input} />
-      <Pressable accessibilityRole="button" onPress={showMonth}><Text style={styles.action}>Show month</Text></Pressable>
-      {selected && <Pressable accessibilityRole="button" onPress={() => { setSelected(undefined); setInvalid(false); }}>
-        <Text style={styles.action}>Current month</Text>
-      </Pressable>}
+    <Text style={styles.title}>{tr('earnings', 'Estimated monthly salary')}</Text>
+    <Text style={styles.total}>{row?.estimatedMonthlySalaryPaise == null ? tr('unavailable', 'Unavailable') : paiseLabel(row.estimatedMonthlySalaryPaise)}</Text>
+    <Text style={styles.mutedText}>{localDate(date, language)} · {tr('estimateOnlyNote', 'Estimate only')}</Text>
+
+    <View style={styles.monthBar}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={tr('previousMonth', 'Previous month')}
+        disabled={!canStepPrev}
+        onPress={() => { if (prevMonthKey) selectMonthKey(prevMonthKey); }}
+        style={[styles.monthArrow, !canStepPrev && styles.monthArrowDisabled]}
+      >
+        <Text style={[styles.monthArrowText, !canStepPrev && styles.monthArrowTextDisabled]}>‹</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={tr('selectMonth', 'Select month')}
+        onPress={() => setPickerOpen(true)}
+        style={styles.monthCenter}
+      >
+        <Text style={styles.monthCenterLabel}>{activeMonthLabel}</Text>
+        <Text style={styles.monthCenterSub}>{tr('selectMonth', 'Select month')} ▾</Text>
+      </Pressable>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={tr('nextMonth', 'Next month')}
+        disabled={!canStepNext}
+        onPress={() => { if (nextMonthKey) selectMonthKey(nextMonthKey); }}
+        style={[styles.monthArrow, !canStepNext && styles.monthArrowDisabled]}
+      >
+        <Text style={[styles.monthArrowText, !canStepNext && styles.monthArrowTextDisabled]}>›</Text>
+      </Pressable>
     </View>
-    {invalid && <Text style={styles.body}>Enter the current or an earlier IST month in YYYY-MM format.</Text>}
-    <ReadState {...estimate} />
+
+    {selected && (
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => setSelected(undefined)}
+        style={styles.resetMonthPill}
+      >
+        <Text style={styles.resetMonthText}>{tr('currentMonth', 'Current month')}</Text>
+      </Pressable>
+    )}
+
+    <Modal
+      visible={pickerOpen}
+      transparent
+      animationType="fade"
+      onRequestClose={() => setPickerOpen(false)}
+    >
+      <Pressable style={styles.modalBackdrop} onPress={() => setPickerOpen(false)}>
+        <Pressable style={styles.modalCard} onPress={() => {}}>
+          <Text style={styles.title}>{tr('selectMonth', 'Select month')}</Text>
+          <ScrollView style={styles.monthList} showsVerticalScrollIndicator={false}>
+            {monthOptions.map(option => {
+              const isSelected = option.monthKey === activeMonthKey;
+              return (
+                <Pressable
+                  key={option.monthKey}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: isSelected }}
+                  onPress={() => selectMonthKey(option.monthKey)}
+                  style={[styles.monthOption, isSelected && styles.monthOptionSelected]}
+                >
+                  <Text style={[styles.monthOptionText, isSelected && styles.monthOptionTextSelected]}>
+                    {language === 'ta' ? option.labelTa : option.labelEn}
+                  </Text>
+                  <Text style={[styles.monthOptionTag, isSelected && styles.monthOptionTextSelected]}>
+                    {option.isCurrent ? tr('currentMonth', 'Current month') : option.monthKey}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </ScrollView>
+          <Pressable accessibilityRole="button" onPress={() => setPickerOpen(false)} style={styles.modalCloseBtn}>
+            <Text style={styles.modalCloseText}>{tr('ok', 'OK')}</Text>
+          </Pressable>
+        </Pressable>
+      </Pressable>
+    </Modal>
+
+    <ReadState {...estimate} translate={translate} />
     {data && <Text style={styles.body}>{label(row?.financialReadiness ?? data.status)}</Text>}
     {data?.reasonCodes.filter(code => Object.prototype.hasOwnProperty.call(publicReasons, code)).map(code =>
       <Text style={styles.body} key={code}>{publicReasons[code]}</Text>)}
@@ -147,22 +292,21 @@ export default function MonthlySalary({ today, session, revision }: { today: str
       <Text style={styles.body}>When eligible, the guarantee top-up covers the gap between posted service earnings and your eligible minimum.</Text>
       <Text style={styles.body}>Guarantee · {label(row.guaranteeStatus)}</Text>
       <Text style={styles.title}>Incentives</Text>
-      <Text style={styles.body}>{label(row.incentives.status)}. The highest achieved monthly slab applies once per applicable monthly rule.</Text>
+      <Text style={styles.body}>{label(row.incentives.status)}.{rules.some(rule => rule.kind === 'MONTHLY_SLAB') && translate && ' ' + translate('highest')}</Text>
       {rules.filter(rule => rule.kind === 'MONTHLY_SLAB').map((rule, index) => <View key={index} style={styles.row}>
         <Metric name="Achieved milestone" value={minutesLabel(rule.achievedMilestoneMinutes)} />
         <Metric name="Monthly rule estimate" value={paiseLabel(rule.estimatedRulePaise)} />
-        <Metric name="Next milestone" value={rule.nextMilestoneMinutes === null && rule.achievedMilestoneMinutes != null
-          ? 'Highest milestone reached' : minutesLabel(rule.nextMilestoneMinutes)} />
+        <Metric name="Next milestone" value={minutesLabel(rule.nextMilestoneMinutes)} />
         <Metric name="Verified service remaining" value={minutesLabel(rule.remainingMinutes)} />
       </View>)}
       {expanded && rules.filter(rule => rule.kind !== 'MONTHLY_SLAB').map((rule, index) =>
-        <Text key={index} style={styles.body}>{label(rule.kind)}{rule.creditDate ? ' · ' + rule.creditDate : ''} · {label(rule.status)} · {paiseLabel(rule.estimatedRulePaise)} before stacking</Text>)}
+        <Text key={index} style={styles.body}>{label(rule.kind)}{rule.creditDate ? ' · ' + rule.creditDate : ''} · {label(rule.status)} · {paiseLabel(rule.estimatedRulePaise)} before other bonuses</Text>)}
     </>}
     <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}>
       <Text style={styles.action}>{expanded ? 'Hide eligibility and incentive details' : 'Show eligibility and incentive details'}</Text>
     </Pressable>
     {expanded && <>
-      <ReadState {...eligibility} />
+      <ReadState {...eligibility} translate={translate} />
       {eligibility.data && <Text style={styles.body}>{label(eligibility.data.status)}</Text>}
       {(eligibility.data?.throughDate ?? guarantee) && <View style={styles.row}>
         <Metric name="Expected working dates" value={(eligibility.data?.throughDate ?? guarantee)?.approvedWorkingDays} />
@@ -179,7 +323,7 @@ export default function MonthlySalary({ today, session, revision }: { today: str
     {showStatements && (
       <View style={styles.statementBox}>
         <Text style={styles.title}>Monthly Draft Salary Statement ({activeMonthKey})</Text>
-        <ReadState {...monthStatement} />
+        <ReadState {...monthStatement} translate={translate} />
         {monthStatement.data && (
           <>
             <Text style={styles.body}>
@@ -226,24 +370,57 @@ export default function MonthlySalary({ today, session, revision }: { today: str
         {statementList.data && statementList.data.length > 0 && (
           <View style={styles.row}>
             {statementList.data.map(item => (
-              <Pressable key={item.periodKey} accessibilityRole="button" onPress={() => { setMonth(item.periodKey); const c = salaryMonthDate(item.periodKey, today); if (c) setSelected(c === today ? undefined : c); }}>
-                <Text style={styles.action}>{item.periodKey} (v{item.revision})</Text>
+              <Pressable key={item.periodKey} accessibilityRole="button" onPress={() => selectMonthKey(item.periodKey)}>
+                <Text style={styles.action}>{formatMonthName(item.periodKey, language, true)} (v{item.revision})</Text>
               </Pressable>
             ))}
           </View>
         )}
       </View>
     )}
+    {currentMonthKey !== activeMonthKey && null}
   </View>;
 }
 
 const styles = StyleSheet.create({
-  card: { padding: 16, gap: 8, borderRadius: 14, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border },
-  title: { color: theme.colors.text, fontSize: 17, fontWeight: '700' },
-  total: { color: theme.colors.primary, fontSize: 28, fontWeight: '700' },
-  body: { color: theme.colors.text, fontSize: 14, lineHeight: 20 },
-  input: { color: theme.colors.text, minWidth: 100, paddingHorizontal: 8, borderWidth: 1, borderColor: theme.colors.border, borderRadius: 8 },
-  action: { color: theme.colors.primary, fontWeight: '700', paddingVertical: 12 },
+  bonus: { backgroundColor: '#EDF6EE', borderRadius: 14, padding: 14, gap: 10 },
+  milestoneHeader: { gap: 4 },
+  milestoneState: { color: '#075331', fontSize: 13, fontWeight: '700' },
+  step: { flexDirection: 'row', gap: 10, alignItems: 'center' },
+  stepLabel: { flex: 1, color: '#033921', fontSize: 15, fontWeight: '500' },
+  remainingTag: { color: '#37584A', fontSize: 14, fontWeight: '600' },
+  dot: { width: 14, height: 14, borderRadius: 7, borderColor: '#087347', borderWidth: 2 },
+  reached: { backgroundColor: '#087347' },
+  card: { padding: 16, gap: 10, borderRadius: 18, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#E0E9E2' },
+  title: { color: '#033921', fontSize: 17, fontWeight: '700' },
+  total: { color: '#033921', fontSize: 30, fontWeight: '800', fontVariant: ['tabular-nums'] },
+  body: { color: theme.colors.text, fontSize: 15 },
+  mutedText: { color: '#526B5D', fontSize: 13 },
+  metricLabel: { color: '#526B5D', fontSize: 13 },
+  stateBox: { backgroundColor: '#F5F8F4', padding: 12, borderRadius: 12, gap: 8 },
+  retryPill: { alignSelf: 'flex-start', minHeight: 40, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: '#033921', justifyContent: 'center' },
+  retryText: { color: '#FFFFFF', fontWeight: '700', fontSize: 14 },
+  monthBar: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#F2F7F3', borderRadius: 14, padding: 6, borderWidth: 1, borderColor: '#D6E4DA' },
+  monthArrow: { width: 44, height: 44, borderRadius: 10, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#D6E4DA' },
+  monthArrowDisabled: { opacity: 0.45 },
+  monthArrowText: { fontSize: 22, fontWeight: '700', color: '#033921' },
+  monthArrowTextDisabled: { color: '#94A3B8' },
+  monthCenter: { flex: 1, minHeight: 44, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
+  monthCenterLabel: { fontSize: 16, fontWeight: '700', color: '#033921' },
+  monthCenterSub: { fontSize: 12, fontWeight: '600', color: '#075331' },
+  resetMonthPill: { alignSelf: 'flex-start', backgroundColor: '#EDF6EE', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999 },
+  resetMonthText: { color: '#075331', fontSize: 13, fontWeight: '700' },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.45)', justifyContent: 'center', alignItems: 'center', padding: 20 },
+  modalCard: { width: '100%', maxWidth: 380, maxHeight: '76%', backgroundColor: '#FFFFFF', borderRadius: 20, padding: 18, gap: 12 },
+  monthList: { maxHeight: 340 },
+  monthOption: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', minHeight: 48, paddingHorizontal: 14, paddingVertical: 12, borderRadius: 12, marginBottom: 6, backgroundColor: '#F5F8F4' },
+  monthOptionSelected: { backgroundColor: '#033921' },
+  monthOptionText: { fontSize: 15, fontWeight: '600', color: '#033921' },
+  monthOptionTag: { fontSize: 12, color: '#526B5D' },
+  monthOptionTextSelected: { color: '#FFFFFF' },
+  modalCloseBtn: { minHeight: 48, borderRadius: 12, backgroundColor: '#EDF6EE', alignItems: 'center', justifyContent: 'center' },
+  modalCloseText: { fontSize: 15, fontWeight: '700', color: '#033921' },
+  action: { minHeight: 48, color: theme.colors.primary, fontWeight: '700', paddingVertical: 12 },
   value: { color: theme.colors.primary, fontSize: 15, fontWeight: '700' },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   metric: { flexGrow: 1, flexBasis: '42%' },

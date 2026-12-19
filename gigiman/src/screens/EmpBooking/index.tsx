@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next';
 import { RAZORPAY_ENABLED, PAYMENT_UNAVAILABLE } from "@/utils/constant/razorzay.constant";
 import React, { useEffect, useState, useContext, useRef } from 'react';
 import { Ionicons } from '@expo/vector-icons';
@@ -129,6 +130,7 @@ export const EmpBookingScreen = () => {
   const [restoredFor, setRestoredFor] = useState<string>();
   const capacityPending = useRef(false);
   const capacityRequest = useRef<AbortController | null>(null);
+  const { t: providerText } = useTranslation("provider");
   const method = completion && completion.id === bookingId ? completion.method : 'UNAVAILABLE';
 
   useEffect(() => {
@@ -2042,6 +2044,15 @@ export const EmpBookingScreen = () => {
                 );
               }
 
+              // Local timer transitions are not authorization to extend a protected booking.
+              if (method === 'CAPACITY_PREPAID' && (timerData?.remainingSeconds === 0 ||
+                timerData?.timerStatus === 'EXTRA_TIME_RUNNING' || timerData?.timerStatus === 'OVERTIME_RUNNING')) {
+                return <View style={styles.modernTimerCard}>
+                  <Text style={{ color: 'white', fontSize: 21, fontWeight: '700' }}>{providerText('active')}</Text>
+                  <Text style={{ color: 'white', fontSize: 16, marginTop: 10 }}>{providerText('activeNote')}</Text>
+                </View>;
+              }
+
               const bookedDurationMinutes = timerData?.totalDurationMinutes || (job?.durationInMinutes ? Number(job.durationInMinutes) : (job?.workingHours ? parseInt(String(job.workingHours)) : 60));
               const totalDurationSecs = Math.max(1, bookedDurationMinutes * 60);
               
@@ -2052,7 +2063,7 @@ export const EmpBookingScreen = () => {
               let progressThemeColor = '#2DD4BF';
               let trackColor = 'rgba(20, 184, 166, 0.18)';
               let statusLabel = 'SERVICE IN PROGRESS';
-              let progressSubtitle = 'COMPLETED';
+              let progressSubtitle = 'TIME USED';
 
               if (timerData?.timerStatus === 'EXTRA_TIME_RUNNING') {
                 currentRemainingSecs = timerData.extraRemainingSeconds ?? 600;
@@ -2225,15 +2236,15 @@ export const EmpBookingScreen = () => {
                       style={{ marginRight: 6 }}
                     />
                     <Text style={[styles.timerFooterNoteText, (timerData?.timerStatus === 'EXTRA_TIME_RUNNING' || timerData?.timerStatus === 'OVERTIME_RUNNING') && { color: '#FDE68A' }]}>
-                      {timerData?.timerStatus === 'RUNNING' && "Technician is actively performing your service."}
+                      {timerData?.timerStatus === 'RUNNING' && "The timer tracks time only."}
                       {timerData?.timerStatus === 'EXTRA_TIME_RUNNING' && "Planned time completed. 10m extra buffer active."}
                       {timerData?.timerStatus === 'OVERTIME_RUNNING' && "10m buffer expired. Job remains open."}
-                      {(!timerData?.timerStatus || timerData?.timerStatus === 'IDLE') && "Technician is actively performing your service."}
+                      {(!timerData?.timerStatus || timerData?.timerStatus === 'IDLE') && "The timer tracks time only."}
                     </Text>
                   </View>
 
                   {/* Propose Extra Service Button if extra time or overtime is active */}
-                  {(timerData?.timerStatus === 'EXTRA_TIME_RUNNING' || timerData?.timerStatus === 'OVERTIME_RUNNING') && (
+                  {method === 'LEGACY' && (timerData?.timerStatus === 'EXTRA_TIME_RUNNING' || timerData?.timerStatus === 'OVERTIME_RUNNING') && (
                     <TouchableOpacity
                       style={[
                         styles.proposeExtraServiceBtn,

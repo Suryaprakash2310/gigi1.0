@@ -1,10 +1,23 @@
+import {
+  classifyEarningsAvailability,
+  classifyTargetAvailability,
+  compactTime,
+  localDate,
+  targetView,
+  type EarningsAvailabilityKind,
+  type TargetAvailabilityKind,
+} from '@/screens/EmpDashboard/dashboardState';
+import { useTranslation } from 'react-i18next';
+import { LanguageButton } from '@/components/profile/ServiceProgress';
+import { TargetProgressRing } from '@/components/profile/TargetProgressRing';
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, BackHandler, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useIsFocused, useNavigation } from '@react-navigation/native';
 import AppHeader from '@/components/AppHeader';
 import MonthlySalary from './MonthlySalary';
 import {
-  achievementLabel, isBusinessDate, minutesLabel, paiseLabel, PeriodReport, progressWidth,
+  isBusinessDate, minutesLabel, paiseLabel, PeriodReport,
   salaryError, SalaryError, salaryMaxPages, salaryMessages, SalaryPeriod, salaryPeriods,
   salaryProgress, salaryServices, SalaryReport, ServiceRow, shiftBusinessDate, validHistoryRange,
 } from '@/api/salary.api';
@@ -13,8 +26,6 @@ import { AuthContext } from '@/context/AuthContext';
 import { UserRole } from '@/utils/enums/CommonEnum';
 import { theme } from '@/theme/theme';
 
-const labels = { day: 'Today', week: 'This Week', month: 'This Month' };
-const historicalLabels = { day: 'Day', week: 'Week', month: 'Month' };
 const targetState: Record<string, string> = {
   ASSIGNED_WORKING_DAY: 'Working day',
   KNOWN_ZERO_TARGET: 'Approved zero target',
@@ -83,57 +94,299 @@ function Metric({ label, value }: { label: string; value: string }) {
   );
 }
 
-function PeriodDetails({ result, daily, date }: { result: PeriodReport; date: string; daily?: SalaryReport['daily'] }) {
+const stateBannerContent: Record<
+  Exclude<TargetAvailabilityKind, 'in_progress' | 'target_reached' | 'zero_target'>,
+  { icon: keyof typeof Ionicons.glyphMap; bg: string; border: string; tint: string; titleKey: string; bodyKey: string }
+> = {
+  feature_disabled: {
+    icon: 'toggle-outline',
+    bg: '#F1F5F9',
+    border: '#CBD5E1',
+    tint: '#334155',
+    titleKey: 'stateDisabledTitle',
+    bodyKey: 'stateDisabledBody',
+  },
+  no_active_enrollment: {
+    icon: 'person-remove-outline',
+    bg: '#FFF8EB',
+    border: '#F3D08A',
+    tint: '#7A4300',
+    titleKey: 'stateNoEnrollmentTitle',
+    bodyKey: 'stateNoEnrollmentBody',
+  },
+  missing_policy_or_calendar: {
+    icon: 'calendar-outline',
+    bg: '#FFF7E6',
+    border: '#F3C97A',
+    tint: '#7A4300',
+    titleKey: 'stateMissingCalendarTitle',
+    bodyKey: 'stateMissingCalendarBody',
+  },
+  network_failure: {
+    icon: 'cloud-offline-outline',
+    bg: '#FEF2F2',
+    border: '#FECACA',
+    tint: '#991B1B',
+    titleKey: 'stateNetworkTitle',
+    bodyKey: 'stateNetworkBody',
+  },
+  no_completed_services: {
+    icon: 'briefcase-outline',
+    bg: '#EFF6FF',
+    border: '#BFDBFE',
+    tint: '#1E40AF',
+    titleKey: 'stateNoServicesTitle',
+    bodyKey: 'stateNoServicesBody',
+  },
+  pending_earnings_verification: {
+    icon: 'time-outline',
+    bg: '#FFF7ED',
+    border: '#FED7AA',
+    tint: '#9A3412',
+    titleKey: 'statePendingVerificationTitle',
+    bodyKey: 'statePendingVerificationBody',
+  },
+  unauthorized: {
+    icon: 'lock-closed-outline',
+    bg: '#FEF2F2',
+    border: '#FECACA',
+    tint: '#991B1B',
+    titleKey: 'stateUnauthorizedTitle',
+    bodyKey: 'stateUnauthorizedBody',
+  },
+  unsupported: {
+    icon: 'information-circle-outline',
+    bg: '#F8FAFC',
+    border: '#CBD5E1',
+    tint: '#334155',
+    titleKey: 'stateUnsupportedTitle',
+    bodyKey: 'stateUnsupportedBody',
+  },
+};
+
+function TargetStateNotice({
+  kind,
+  onRetry,
+}: {
+  kind: TargetAvailabilityKind;
+  onRetry?: () => void;
+}) {
+  const { t } = useTranslation('provider');
+  if (kind === 'in_progress' || kind === 'target_reached' || kind === 'zero_target') return null;
+  const spec = stateBannerContent[kind];
+  return (
+    <View style={[styles.noticeCard, { backgroundColor: spec.bg, borderColor: spec.border }]}>
+      <View style={styles.noticeHeader}>
+        <Ionicons name={spec.icon} size={22} color={spec.tint} />
+        <Text style={[styles.noticeTitle, { color: spec.tint }]}>{t(spec.titleKey)}</Text>
+      </View>
+      <Text accessibilityLiveRegion="polite" style={styles.noticeBody}>{t(spec.bodyKey)}</Text>
+      {kind === 'network_failure' && onRetry && (
+        <Action label={t('retry')} onPress={onRetry} />
+      )}
+    </View>
+  );
+}
+
+function earningsStatusTag(kind: EarningsAvailabilityKind, t: (k: string) => string): string | null {
+  switch (kind) {
+    case 'pending_earnings_verification': return t('statePendingVerificationTitle');
+    case 'no_completed_services': return t('stateNoServicesTitle');
+    case 'no_active_enrollment': return t('stateNoEnrollmentTitle');
+    case 'missing_policy_or_calendar': return t('stateMissingCalendarTitle');
+    case 'feature_disabled': return t('stateDisabledTitle');
+    case 'network_failure': return t('stateNetworkTitle');
+    case 'unavailable': return t('unavailable');
+    default: return null;
+  }
+}
+
+function PeriodDetails({
+  result,
+  daily,
+  date,
+  range,
+  availabilityKind,
+  onOpenJobs,
+  onOpenSalaryDetails,
+}: {
+  range: SalaryPeriod;
+  result: PeriodReport;
+  date: string;
+  daily?: SalaryReport['daily'];
+  availabilityKind: TargetAvailabilityKind;
+  onOpenJobs: () => void;
+  onOpenSalaryDetails: () => void;
+}) {
   const [expanded, setExpanded] = useState(false);
-  const { target, throughDate, achievementThroughDate } = result;
+  const { t, i18n } = useTranslation('provider');
+  const { target, throughDate } = result;
   const { attendance, reservations, shadowEarnings } = throughDate;
-  const points = achievementThroughDate.achievementBasisPoints;
+  const { goal, completed, points, left, message } = targetView(result);
+  const earningsKind = classifyEarningsAvailability(result);
+  const earningsStatus = earningsStatusTag(earningsKind, t);
+  const duration = (n?: number | null) => compactTime(n, i18n.language, t('unavailable'));
+
+  const throughEndDate = date;
+  const fullEndDate = shiftBusinessDate(target.toDateExclusive, -1);
+  const throughRangeText = target.fromDate === throughEndDate
+    ? localDate(date, i18n.language)
+    : `${localDate(target.fromDate, i18n.language)} – ${localDate(throughEndDate, i18n.language)}`;
+  const fullRangeText = `${localDate(target.fromDate, i18n.language)} – ${localDate(fullEndDate, i18n.language)}`;
+
+  const statusText = availabilityKind === 'no_completed_services'
+    ? t('stateNoServicesTitle')
+    : availabilityKind === 'pending_earnings_verification'
+      ? t('statePendingVerificationTitle')
+      : availabilityKind === 'missing_policy_or_calendar'
+        ? t('incomplete')
+        : availabilityKind === 'no_active_enrollment'
+          ? t('stateNoEnrollmentTitle')
+          : t(message);
+
+  const moneyValue = shadowEarnings.postedEarningsPaise != null
+    ? paiseLabel(shadowEarnings.postedEarningsPaise).replace(/\.00$/, '')
+    : (earningsKind === 'no_completed_services' ? t('notRecordedYet') : t('unavailable'));
+
+  const jobsValue = throughDate.verifiedFulfillmentCount != null
+    ? String(throughDate.verifiedFulfillmentCount)
+    : (availabilityKind === 'no_completed_services' ? t('notRecordedYet') : t('unavailable'));
+
   return (
     <>
-      <View style={styles.card}>
-        <Text style={styles.heading}>Service progress</Text>
-        <Text style={styles.muted}>{target.fromDate} to {shiftBusinessDate(target.toDateExclusive, -1)} IST</Text>
-        <Text style={styles.body}>Counts through {date} IST</Text>
-        <View style={styles.row}>
-          <Metric label="Verified service" value={minutesLabel(throughDate.verifiedServiceMinutes)} />
-          <Metric label="Verified completed services" value={String(throughDate.verifiedFulfillmentCount ?? 'Unavailable')} />
-          <Metric label="Target through date" value={minutesLabel(target.throughDate.totals?.targetMinutes)} />
-          <Metric label="Full-period target" value={minutesLabel(target.fullPeriod.totals?.targetMinutes)} />
-          <Metric label="Remaining through date" value={minutesLabel(achievementThroughDate.remainingMinutes)} />
-        </View>
-        <Text style={styles.value}>Achievement · {achievementLabel(points)}</Text>
-        {points !== null && (
-          <View style={styles.track} accessible accessibilityLabel={'Target achievement ' + achievementLabel(points)}>
-            <View style={[styles.fill, { width: `${progressWidth(points)}%` }]} />
+      <TargetStateNotice kind={availabilityKind} />
+
+      <View style={styles.heroCard}>
+        <View style={styles.heroTopRow}>
+          <View style={styles.heroTitleCol}>
+            <Text style={styles.heroTitle}>{t('target')}</Text>
+            <Text style={styles.heroSubtitle}>
+              {range === 'day' ? throughRangeText : `${t('through')} ${localDate(date, i18n.language)}`}
+            </Text>
           </View>
-        )}
-        <Text style={styles.muted}>{targetCoverage[target.throughDate.coverage]}</Text>
-        {!!target.throughDate.totals?.restDays &&
-          <Text style={styles.muted}>Approved rest days through date · {target.throughDate.totals.restDays}</Text>}
-        {!!target.throughDate.totals?.holidays &&
-          <Text style={styles.muted}>Approved holidays through date · {target.throughDate.totals.holidays}</Text>}
-        {target.fullPeriod.coverage !== target.throughDate.coverage &&
-          <Text style={styles.muted}>Full period · {targetCoverage[target.fullPeriod.coverage]}</Text>}
-        {throughDate.deliveryCoverage === 'PARTIAL' &&
-          <Text style={styles.muted}>This view covers services with accepted completion evidence.</Text>}
-      </View>
-      <View style={styles.card}>
-        <Text style={styles.heading}>Preview earnings</Text>
-        <View style={styles.row}>
-          <Metric label="Posted preview amount" value={paiseLabel(shadowEarnings.postedEarningsPaise)} />
-          <Metric label="Posted service time" value={minutesLabel(shadowEarnings.postedMinutes)} />
-          <Metric label="Verified time awaiting posting" value={minutesLabel(throughDate.awaitingPostingMinutes)} />
+          <View style={styles.periodBadge}>
+            <Text style={styles.periodBadgeText}>
+              {t(range === 'day' ? 'today' : range === 'week' ? 'week' : 'month')}
+            </Text>
+          </View>
         </View>
-        <Text style={styles.body}>Verified service counts toward your target while earnings posting is pending.</Text>
-        {shadowEarnings.reasonCodes.length > 0 && <Text style={styles.muted}>Some earnings are under review.</Text>}
-        {!!throughDate.deliveryReviewFulfillmentCount &&
-          <Text style={styles.muted}>Services under delivery review · {throughDate.deliveryReviewFulfillmentCount}</Text>}
+
+        <TargetProgressRing
+          points={points}
+          goal={goal}
+          completed={completed}
+          completedLabel={completed != null ? duration(completed) : t('notRecordedYet')}
+          targetLabel={goal != null ? duration(goal) : t('unavailable')}
+          statusLabel={statusText}
+          overTargetLabel={t('overTarget')}
+          unavailableLabel={t('unavailable')}
+        />
+
+        <View style={styles.statStrip}>
+          <View style={styles.statItem}>
+            <Text style={styles.statLabel}>{t('completedHours')}</Text>
+            <Text style={styles.statNumber}>{completed != null ? duration(completed) : t('notRecordedYet')}</Text>
+          </View>
+          <View style={styles.statDivider} />
+          <View style={styles.statItem}>
+            <Text style={styles.statLabel}>{t('targetHours')}</Text>
+            <Text style={styles.statNumber}>{goal != null ? duration(goal) : t('unavailable')}</Text>
+          </View>
+          <View style={styles.statDivider} />
+          <View style={styles.statItem}>
+            <Text style={styles.statLabel}>{t('remainingHours')}</Text>
+            <Text style={styles.statNumber}>
+              {goal === 0 ? duration(0) : left != null ? duration(left) : t('unavailable')}
+            </Text>
+          </View>
+        </View>
+
+        <View style={styles.targetComparison}>
+          <View style={styles.targetCompareRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.compareLabel}>{t('throughTargetTitle')}</Text>
+              <Text style={styles.compareSub}>{throughRangeText}</Text>
+            </View>
+            <Text style={styles.compareValue}>
+              {target.throughDate.coverage === 'COMPLETE'
+                ? duration(target.throughDate.totals?.targetMinutes)
+                : target.throughDate.coverage === 'OUTSIDE_ENROLLMENT'
+                  ? t('stateNoEnrollmentTitle')
+                  : t('incomplete')}
+            </Text>
+          </View>
+          <View style={styles.targetCompareDivider} />
+          <View style={styles.targetCompareRow}>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.compareLabel}>{t(range === 'week' ? 'weekGoal' : range === 'month' ? 'monthGoal' : 'fullPeriodTargetTitle')}</Text>
+              <Text style={styles.compareSub}>{fullRangeText}</Text>
+            </View>
+            <Text style={styles.compareValue}>
+              {target.fullPeriod.coverage === 'COMPLETE'
+                ? duration(target.fullPeriod.totals?.targetMinutes)
+                : target.fullPeriod.coverage === 'OUTSIDE_ENROLLMENT'
+                  ? t('stateNoEnrollmentTitle')
+                  : t('incomplete')}
+            </Text>
+          </View>
+        </View>
       </View>
+
+      <View style={styles.summaryGrid}>
+        <Pressable accessibilityRole="button" onPress={onOpenSalaryDetails} style={styles.summaryTile}>
+          <View style={styles.tileIconRow}>
+            <View style={[styles.tileIcon, { backgroundColor: '#E6F5EC' }]}>
+              <Ionicons name="wallet-outline" size={20} color="#075331" />
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#64748B" />
+          </View>
+          <Text style={styles.tileLabel}>{t('estimate')}</Text>
+          <Text style={shadowEarnings.postedEarningsPaise != null ? styles.tileMoney : styles.tileFallback}>
+            {moneyValue}
+          </Text>
+          <Text style={earningsKind === 'pending_earnings_verification' ? styles.tilePending : styles.tileHint}>
+            {earningsStatus ?? t('estimateOnlyNote')}
+          </Text>
+        </Pressable>
+
+        <Pressable accessibilityRole="button" onPress={onOpenJobs} style={styles.summaryTile}>
+          <View style={styles.tileIconRow}>
+            <View style={[styles.tileIcon, { backgroundColor: '#EFF6FF' }]}>
+              <Ionicons name="checkmark-done-outline" size={20} color="#1D4ED8" />
+            </View>
+            <Ionicons name="chevron-forward" size={18} color="#64748B" />
+          </View>
+          <Text style={styles.tileLabel}>{t('jobs')}</Text>
+          <Text style={throughDate.verifiedFulfillmentCount != null ? styles.tileMoney : styles.tileFallback}>
+            {jobsValue}
+          </Text>
+          <Text style={styles.tileHint}>{t('history')}</Text>
+        </Pressable>
+      </View>
+
+      <Pressable accessibilityRole="button" onPress={onOpenSalaryDetails} style={styles.salaryNavBanner}>
+        <View style={styles.salaryNavLeft}>
+          <Ionicons name="document-text-outline" size={22} color="#FFFFFF" />
+          <View style={{ flex: 1 }}>
+            <Text style={styles.salaryNavTitle}>{t('viewSalaryDetails')}</Text>
+            <Text style={styles.salaryNavSub}>{t('notice')}</Text>
+          </View>
+        </View>
+        <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+      </Pressable>
+
       <View style={styles.card}>
-        <Action label={expanded ? 'Hide target and attendance details' : 'Show target and attendance details'}
-          onPress={() => setExpanded(previous => !previous)} />
+        <Action label={t(expanded ? 'less' : 'more')} onPress={() => setExpanded(previous => !previous)} />
         {expanded && (
           <>
+            <Text style={styles.muted}>{localDate(target.fromDate, i18n.language)} – {localDate(fullEndDate, i18n.language)}</Text>
+            <Metric label="Verified completed services" value={String(throughDate.verifiedFulfillmentCount ?? 'Unavailable')} />
+            <Text style={styles.muted}>{targetCoverage[target.throughDate.coverage]}</Text>
+            <Metric label="Service time counted for earnings" value={minutesLabel(shadowEarnings.postedMinutes)} />
+            <Metric label="Time waiting for review" value={minutesLabel(throughDate.awaitingPostingMinutes)} />
+            <Metric label="Jobs under review" value={String(throughDate.deliveryReviewFulfillmentCount ?? 'Unavailable')} />
+            <Metric label="Rest days" value={String(target.throughDate.totals?.restDays ?? 'Unavailable')} />
+            <Metric label="Holidays" value={String(target.throughDate.totals?.holidays ?? 'Unavailable')} />
             <View style={styles.row}>
               <Metric label="Expected reserved time through date" value={minutesLabel(target.throughDate.totals?.expectedReservedMinutes)} />
               <Metric label="Expected reserved time for period" value={minutesLabel(target.fullPeriod.totals?.expectedReservedMinutes)} />
@@ -151,7 +404,7 @@ function PeriodDetails({ result, daily, date }: { result: PeriodReport; date: st
                 <Text style={styles.heading}>Daily targets</Text>
                 {daily.map(({ target: row, metrics: observed }) => (
                   <View key={row.date} style={styles.daily}>
-                    <Text style={styles.value}>{row.date} · {targetState[row.state] ?? 'Target status unavailable'}</Text>
+                    <Text style={styles.value}>{localDate(row.date, i18n.language)} · {targetState[row.state] ?? 'Target status unavailable'}</Text>
                     <Text style={styles.muted}>Target {minutesLabel(row.targetMinutes)} · Verified {minutesLabel(observed.verifiedServiceMinutes)}</Text>
                   </View>
                 ))}
@@ -159,10 +412,10 @@ function PeriodDetails({ result, daily, date }: { result: PeriodReport; date: st
             ) : (
               <>
                 {target.fullPeriod.issues.map(issue => (
-                  <Text key={issue.date} style={styles.muted}>{issue.date} · {targetState[issue.state] ?? 'Target unavailable'}</Text>
+                  <Text key={issue.date} style={styles.muted}>{localDate(issue.date, i18n.language)} · {targetState[issue.state] ?? 'Target unavailable'}</Text>
                 ))}
                 {!!target.fullPeriod.outsideEnrollmentDates.length &&
-                  <Text style={styles.muted}>Outside enrollment · {target.fullPeriod.outsideEnrollmentDates.join(', ')}</Text>}
+                  <Text style={styles.muted}>Outside enrollment · {target.fullPeriod.outsideEnrollmentDates.map(day => localDate(day, i18n.language)).join(', ')}</Text>}
               </>
             )}
           </>
@@ -282,10 +535,14 @@ function ServiceHistory({ initialDate, revision, session }: { initialDate: strin
 }
 
 export default function SalaryScreen() {
+  const { t, i18n } = useTranslation('provider');
+  const [showDates, setShowDates] = useState(false);
+  const labels = { day: t('today'), week: t('week'), month: t('month') };
+  const historicalLabels = { day: t('dayLabel'), week: t('weekLabel'), month: t('monthLabel') };
   const navigation = useNavigation();
   const { userToken, userRole } = useContext(AuthContext);
   const { report, error, loading, refresh, revision } = useSalarySummary();
-  const [section, setSection] = useState<'targets' | 'services'>('targets');
+  const [section, setSection] = useState<'targets' | 'services' | 'earnings'>('targets');
   const [period, setPeriod] = useState<SalaryPeriod>('day');
   const [draft, setDraft] = useState('');
   const [historical, setHistorical] = useState<string>();
@@ -308,30 +565,85 @@ export default function SalaryScreen() {
     return () => controller.abort();
   }, [focused, available, section, period, historical, historyKey, userToken]);
 
-  const showDate = () => {
-    if (!report || !isBusinessDate(draft) || draft > report.date) {
+  const showDate = (chosen = draft) => {
+    if (!report || !isBusinessDate(chosen) || chosen > report.date) {
       setHint('Enter a valid IST date on or before ' + (report?.date ?? 'today') + '.');
       return;
     }
     setHint('');
-    setHistorical(draft);
+    setDraft(chosen);
+    setHistorical(chosen);
+    setShowDates(false);
   };
+
   const selected = historical ? selectedHistory?.report : report;
   const result = selected?.periods[period];
   const [monthlyReload, setMonthlyReload] = useState(0);
-  const refreshing = loading || (available && !!historical && !selectedHistory);
+  const milestonesOnly = available && section === 'targets' && period === 'month' && !historical;
+  const showMonthly = (section === 'earnings' && !error) || milestonesOnly;
+  const refreshing = loading || (section === 'targets' && available && !!historical && !selectedHistory);
+
+  const activeError = selectedHistory?.error ?? error;
+  const targetKind = classifyTargetAvailability({
+    error: activeError,
+    report: selected ?? report,
+    period: result,
+  });
+
+  const quickDates = report
+    ? [
+        { label: t('today'), date: report.date },
+        { label: localDate(shiftBusinessDate(report.date, -1), i18n.language), date: shiftBusinessDate(report.date, -1) },
+        { label: localDate(shiftBusinessDate(report.date, -7), i18n.language), date: shiftBusinessDate(report.date, -7) },
+      ]
+    : [];
+
+  const navState = (navigation as { getState?: () => { type?: string } }).getState?.();
+  const isStack = navState?.type === 'stack';
+  const showBack = section !== 'targets' || (isStack && ((navigation as { canGoBack?: () => boolean }).canGoBack?.() ?? true));
+
+  useEffect(() => {
+    if (!focused || section === 'targets') return;
+    const sub = BackHandler?.addEventListener?.('hardwareBackPress', () => {
+      setSection('targets');
+      return true;
+    });
+    return () => sub?.remove?.();
+  }, [focused, section]);
+
   return (
     <View style={styles.screen}>
-      <AppHeader title="Earnings preview" showBack onBackPress={() => navigation.goBack()} />
-      <View style={styles.toolbar}>
-        <Text style={styles.body}>Shadow earnings preview. Amounts are for review and are not payable salary.</Text>
-        {!!report && available && (
-          <View style={styles.row}>
-            <Action label="Targets" selected={section === 'targets'} onPress={() => setSection('targets')} />
-            <Action label="Service history" selected={section === 'services'} onPress={() => setSection('services')} />
+      <AppHeader
+        title={t(section === 'earnings' ? 'earnings' : section === 'services' ? 'history' : 'targets')}
+        subtitle={section === 'targets' ? t('targetsSubtitle') : undefined}
+        backgroundColor="#F4F7F4"
+        showBack={showBack}
+        onBackPress={() => {
+          if (section !== 'targets') setSection('targets');
+          else navigation.goBack();
+        }}
+      />
+      {available && (
+        <View style={styles.toolbar}>
+          <View style={styles.navTabs} accessibilityRole="tablist">
+            <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === 'targets' }}
+              onPress={() => setSection('targets')}
+              style={[styles.navTab, section === 'targets' && styles.navTabSelected]}>
+              <Text style={[styles.navTabText, section === 'targets' && styles.navTabTextSelected]}>{t('targets')}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === 'earnings' }}
+              onPress={() => setSection('earnings')}
+              style={[styles.navTab, section === 'earnings' && styles.navTabSelected]}>
+              <Text style={[styles.navTabText, section === 'earnings' && styles.navTabTextSelected]}>{t('earnings')}</Text>
+            </Pressable>
+            <Pressable accessibilityRole="tab" accessibilityState={{ selected: section === 'services' }}
+              onPress={() => setSection('services')}
+              style={[styles.navTab, section === 'services' && styles.navTabSelected]}>
+              <Text style={[styles.navTabText, section === 'services' && styles.navTabTextSelected]}>{t('history')}</Text>
+            </Pressable>
           </View>
-        )}
-      </View>
+        </View>
+      )}
       {section === 'services' && report && available && userToken ? (
         <ServiceHistory initialDate={report.date} revision={revision} session={userToken} />
       ) : (
@@ -341,35 +653,118 @@ export default function SalaryScreen() {
             setMonthlyReload(value => value + 1);
             if (historical) setReload(value => value + 1);
           }} />}>
-          {userRole === UserRole.SINGLE_EMPLOYEE && userToken && <MonthlySalary key={userToken} today={new Date(Date.now() + 19800000).toISOString().slice(0, 10)}
-            session={userToken} revision={revision + ":" + monthlyReload} />}
-          {!report && loading && <ActivityIndicator accessibilityLabel="Loading earnings preview" color={theme.colors.primary} />}
-          {error && <ReadError error={error} retry={() => refresh(true)} />}
-          {report && !available && <Text style={styles.body}>No earnings preview is available for this account.</Text>}
-          {report && available && (
+          {section === 'targets' && (
+            <View style={styles.periods} accessibilityRole="tablist">
+              {salaryPeriods.map(key => (
+                <Pressable
+                  key={key}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: period === key }}
+                  onPress={() => setPeriod(key)}
+                  style={[styles.periodPill, period === key && styles.periodPillSelected]}
+                >
+                  <Text style={[styles.periodPillText, period === key && styles.periodPillTextSelected]}>
+                    {(historical ? historicalLabels : labels)[key]}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+          )}
+
+          {!report && loading && (
+            <View style={styles.loadingCard}>
+              <ActivityIndicator accessibilityLabel="Loading earnings preview" color={theme.colors.primary} />
+              <Text style={styles.muted}>{t('loading')}</Text>
+            </View>
+          )}
+
+          {section === 'targets' && !loading && (activeError || (report && !available)) && (
+            <TargetStateNotice
+              kind={targetKind}
+              onRetry={() => {
+                if (historical) setReload(value => value + 1);
+                else refresh(true);
+              }}
+            />
+          )}
+
+          {section === 'targets' && report && available && (
             <>
-              {report.periods.day?.target.throughDate.coverage === 'OUTSIDE_ENROLLMENT' &&
-                <Text style={styles.body}>There is no current target enrollment. Choose a report date or open Service history to view available records.</Text>}
-              <View style={styles.card}>
-                <View style={styles.row}>
-                  {salaryPeriods.map(key => (
-                    <Action key={key} label={(historical ? historicalLabels : labels)[key]} selected={period === key} onPress={() => setPeriod(key)} />
-                  ))}
-                </View>
-                <DateField label="Choose a report date" value={draft} onChange={setDraft} />
-                {!!hint && <Text accessibilityLiveRegion="polite" style={styles.body}>{hint}</Text>}
-                <View style={styles.row}>
-                  <Action label="Show date" onPress={showDate} />
-                  {historical && <Action label="Current periods" onPress={() => {
+              {historical && (
+                <View style={styles.historicalBar}>
+                  <Text style={styles.body}>{localDate(historical, i18n.language)}</Text>
+                  <Action label={t('currentPeriodsAction')} onPress={() => {
                     setHistorical(undefined);
                     setDraft('');
                     setHint('');
-                  }} />}
+                  }} />
                 </View>
+              )}
+              {result && selected ? (
+                <PeriodDetails
+                  range={period}
+                  key={period + selected.date}
+                  result={result}
+                  date={selected.date}
+                  daily={selected.daily}
+                  availabilityKind={targetKind}
+                  onOpenJobs={() => setSection('services')}
+                  onOpenSalaryDetails={() => setSection('earnings')}
+                />
+              ) : !activeError && selected ? (
+                <TargetStateNotice kind="no_active_enrollment" />
+              ) : null}
+            </>
+          )}
+
+          {section === 'earnings' && (
+            <>
+              {error ? (
+                <TargetStateNotice kind={targetKind} onRetry={() => refresh(true)} />
+              ) : (
+                <View style={styles.noticeInfo}>
+                  <Ionicons name="information-circle-outline" size={18} color="#37584A" />
+                  <Text style={styles.muted}>{t('notice')}</Text>
+                </View>
+              )}
+            </>
+          )}
+
+          {showMonthly && userRole === UserRole.SINGLE_EMPLOYEE && userToken && (
+            <View key={milestonesOnly ? 'milestones' : 'salary'}>
+              <MonthlySalary key={userToken} revision={revision + ":" + monthlyReload}
+                language={i18n.language}
+                translate={key => t(key)}
+                milestonesOnly={milestonesOnly}
+                today={report?.date ?? new Date(Date.now() + 19800000).toISOString().slice(0, 10)}
+                session={userToken}
+              />
+            </View>
+          )}
+
+          {section === 'targets' && (
+            <>
+              <View style={styles.row}>
+                {available && <Action label={t(showDates ? 'less' : 'pastDatesAction')} onPress={() => setShowDates(value => !value)} />}
+                <LanguageButton />
               </View>
-              {selectedHistory?.error && <ReadError error={selectedHistory.error} retry={() => setReload(value => value + 1)} />}
-              {result && selected && <PeriodDetails result={result} date={selected.date} daily={selected.daily} />}
-              {selected && !result && <Text style={styles.body}>Target and earnings information is unavailable for these dates.</Text>}
+              {available && showDates && (
+                <View style={styles.card}>
+                  <Text style={styles.heading}>{t('chooseDateTitle')}</Text>
+                  <View style={styles.row}>
+                    {quickDates.map(item => (
+                      <Pressable key={item.date} accessibilityRole="button" onPress={() => showDate(item.date)} style={styles.quickDateChip}>
+                        <Text style={styles.quickDateText}>{item.label}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <DateField label="Choose a report date" value={draft} onChange={setDraft} />
+                  {!!hint && <Text accessibilityLiveRegion="polite" style={styles.body}>{hint}</Text>}
+                  <View style={styles.row}>
+                    <Action label={t('showDateAction')} onPress={() => showDate()} />
+                  </View>
+                </View>
+              )}
             </>
           )}
         </ScrollView>
@@ -379,24 +774,72 @@ export default function SalaryScreen() {
 }
 
 const styles = StyleSheet.create({
-  screen: { flex: 1, backgroundColor: theme.colors.background },
-  toolbar: { paddingHorizontal: 16, paddingBottom: 6 },
-  content: { padding: 16, paddingTop: 8, paddingBottom: 32, gap: 12 },
-  card: { padding: 14, gap: 8, borderRadius: 14, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: theme.colors.border },
+  screen: { flex: 1, backgroundColor: '#F4F7F4' },
+  toolbar: { paddingHorizontal: 16, paddingBottom: 8 },
+  navTabs: { flexDirection: 'row', gap: 6, backgroundColor: '#E4EDE7', padding: 4, borderRadius: 14 },
+  navTab: { flex: 1, minHeight: 44, borderRadius: 10, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 6 },
+  navTabSelected: { backgroundColor: '#FFFFFF', elevation: 1 },
+  navTabText: { fontSize: 13, fontWeight: '600', color: '#37584A', textAlign: 'center' },
+  navTabTextSelected: { color: '#033921', fontWeight: '700' },
+  periods: { flexDirection: 'row', gap: 6, padding: 5, borderRadius: 16, backgroundColor: '#E2ECE5' },
+  periodPill: { flex: 1, minHeight: 46, borderRadius: 12, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 8 },
+  periodPillSelected: { backgroundColor: '#033921' },
+  periodPillText: { fontSize: 14, fontWeight: '600', color: '#033921', textAlign: 'center' },
+  periodPillTextSelected: { color: '#FFFFFF', fontWeight: '700' },
+  content: { padding: 16, paddingTop: 8, paddingBottom: 32, gap: 14 },
+  loadingCard: { padding: 24, borderRadius: 18, backgroundColor: '#FFFFFF', alignItems: 'center', gap: 10, borderWidth: 1, borderColor: '#E0E9E2' },
+  heroCard: { padding: 18, borderRadius: 22, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#DCE8DF', gap: 14 },
+  heroTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  heroTitleCol: { flex: 1, gap: 2 },
+  heroTitle: { color: '#033921', fontSize: 19, fontWeight: '700' },
+  heroSubtitle: { color: '#4A6557', fontSize: 13, fontWeight: '500' },
+  periodBadge: { backgroundColor: '#EDF6EE', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
+  periodBadgeText: { color: '#075331', fontSize: 12, fontWeight: '700' },
+  statStrip: { flexDirection: 'row', alignItems: 'stretch', backgroundColor: '#F4F8F5', borderRadius: 16, paddingVertical: 12, paddingHorizontal: 8 },
+  statItem: { flex: 1, alignItems: 'center', gap: 4, paddingHorizontal: 4 },
+  statDivider: { width: 1, backgroundColor: '#D6E4DA' },
+  statLabel: { fontSize: 12, color: '#526B5D', fontWeight: '600', textAlign: 'center' },
+  statNumber: { fontSize: 16, color: '#033921', fontWeight: '800', textAlign: 'center' },
+  targetComparison: { backgroundColor: '#F9FBF9', borderRadius: 14, borderWidth: 1, borderColor: '#E3ECE6', padding: 12, gap: 10 },
+  targetCompareRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 },
+  targetCompareDivider: { height: 1, backgroundColor: '#E3ECE6' },
+  compareLabel: { fontSize: 14, fontWeight: '700', color: '#033921' },
+  compareSub: { fontSize: 12, color: '#526B5D' },
+  compareValue: { fontSize: 15, fontWeight: '700', color: '#075331' },
+  summaryGrid: { flexDirection: 'row', gap: 12 },
+  summaryTile: { flex: 1, backgroundColor: '#FFFFFF', borderRadius: 18, padding: 14, borderWidth: 1, borderColor: '#DCE8DF', gap: 6, minHeight: 120 },
+  tileIconRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  tileIcon: { width: 36, height: 36, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
+  tileLabel: { fontSize: 13, fontWeight: '600', color: '#4A6557', marginTop: 4 },
+  tileMoney: { fontSize: 22, fontWeight: '800', color: '#033921', fontVariant: ['tabular-nums'] },
+  tileFallback: { fontSize: 16, fontWeight: '700', color: '#334155' },
+  tileHint: { fontSize: 12, color: '#526B5D' },
+  tilePending: { fontSize: 12, fontWeight: '700', color: '#9A3412' },
+  salaryNavBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#033921', borderRadius: 18, padding: 16, gap: 12 },
+  salaryNavLeft: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  salaryNavTitle: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  salaryNavSub: { color: '#CBE8D6', fontSize: 12, marginTop: 2 },
+  noticeCard: { padding: 16, borderRadius: 18, borderWidth: 1, gap: 8 },
+  noticeHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  noticeTitle: { flex: 1, fontSize: 16, fontWeight: '700' },
+  noticeBody: { fontSize: 14, lineHeight: 20, color: '#334155' },
+  noticeInfo: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#EDF6EE', padding: 12, borderRadius: 12 },
+  historicalBar: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, backgroundColor: '#FFFFFF', padding: 12, borderRadius: 14, borderWidth: 1, borderColor: '#DCE8DF' },
+  quickDateChip: { minHeight: 40, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, backgroundColor: '#EDF6EE', justifyContent: 'center' },
+  quickDateText: { color: '#033921', fontSize: 13, fontWeight: '600' },
+  card: { padding: 14, gap: 8, borderRadius: 16, backgroundColor: theme.colors.surface, borderWidth: 1, borderColor: '#DCE8DF' },
   heading: { color: theme.colors.text, fontSize: 17, fontWeight: '700' },
-  body: { color: theme.colors.text, fontSize: 14, lineHeight: 21 },
-  muted: { color: theme.colors.textMuted, fontSize: 13, lineHeight: 19 },
+  body: { color: theme.colors.text, fontSize: 15 },
+  muted: { color: '#526B5D', fontSize: 13 },
   row: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   metric: { flexGrow: 1, flexBasis: '42%', paddingVertical: 5 },
   value: { color: theme.colors.primary, fontSize: 15, fontWeight: '700' },
-  action: { minHeight: 44, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: theme.colors.border },
-  selected: { backgroundColor: theme.colors.primary, borderColor: theme.colors.primary },
+  action: { flexGrow: 1, maxWidth: '100%', minHeight: 48, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: '#C5DDD0', backgroundColor: '#FFFFFF' },
+  selected: { backgroundColor: '#033921', borderColor: '#033921' },
   disabled: { opacity: 0.55 },
-  actionText: { color: theme.colors.primary, fontWeight: '700', textAlign: 'center' },
-  selectedText: { color: theme.colors.surface },
+  actionText: { fontSize: 14, color: '#033921', fontWeight: '600', textAlign: 'center' },
+  selectedText: { color: '#FFFFFF' },
   field: { flexGrow: 1, flexBasis: '42%' },
-  input: { minHeight: 44, paddingHorizontal: 10, borderWidth: 1, borderColor: theme.colors.mediumLine, borderRadius: 8, color: theme.colors.text },
-  track: { height: 8, borderRadius: 8, backgroundColor: theme.colors.border, overflow: 'hidden' },
-  fill: { height: '100%', backgroundColor: theme.colors.primary },
+  input: { minHeight: 48, paddingHorizontal: 10, borderWidth: 1, borderColor: theme.colors.mediumLine, borderRadius: 8, color: theme.colors.text },
   daily: { paddingVertical: 6, borderTopWidth: 1, borderTopColor: theme.colors.border },
 });

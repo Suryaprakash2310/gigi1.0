@@ -73,7 +73,7 @@ export default function AppHeader({
       </View>
 
       {/* Title and Subtitle */}
-      <View style={styles.textContainer}>
+      <View style={[styles.textContainer, subtitle ? { paddingBottom: 10 } : undefined]}>
         {subtitle ? <Text style={styles.subtitle}>{subtitle}</Text> : null}
       </View>
     </View>
@@ -101,6 +101,7 @@ const styles = StyleSheet.create({
   title: {
     color: theme.colors.text,
     ...theme.typography.h2,
+    flexShrink: 1,
 
     textAlign: 'center',
   },

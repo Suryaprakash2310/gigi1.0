@@ -38,7 +38,20 @@ apiClient.interceptors.response.use(
     return response;
   },
   (error) => {
-    if (!SALARY_LOCAL && !/\/provider\/salary(?:\/|$)/.test(error.config?.url ?? '')) {
+    const url = error.config?.url ?? '';
+    const status = error.response?.status;
+    const isExpectedShift4xx =
+      /\/shift\/v2\/(?:availability|occurrences|reservations)(?:\/|$)/.test(url) &&
+      typeof status === 'number' &&
+      status >= 400 &&
+      status < 500;
+    if (isExpectedShift4xx) {
+      console.warn('API Notice:', {
+        url,
+        status,
+        message: error.response?.data?.message || error.message,
+      });
+    } else if (!SALARY_LOCAL && !/\/provider\/salary(?:\/|$)/.test(url)) {
       console.error('API Error:', error.response?.data || error.message);
     }
     throw error;

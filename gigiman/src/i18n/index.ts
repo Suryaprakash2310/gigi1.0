@@ -1,3 +1,5 @@
+import { restoreLanguage } from './languagePreference';
+import { providerEnglish, providerTamil } from './provider';
 import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import enumToStringEN from './locales/en/enumToString_en.json';
@@ -15,14 +17,16 @@ i18n
   .init({
     resources: {
       en: {
+        provider: providerEnglish,
         translation: enumToStringEN
-      }
+      },
+      ta: { provider: providerTamil }
     },
     lng: 'en',
     fallbackLng: 'en',
     interpolation: {
       escapeValue: false
     }
-  });
+  }).then(() => restoreLanguage(i18n));
 
 export default i18n;

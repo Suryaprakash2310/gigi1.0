@@ -6,7 +6,7 @@ import { socket } from '@/socket/socket';
 import {
   AttendanceAction, AttendanceRecord, describeAttendanceError, shiftAttendanceApi,
 } from '@/api/shiftAttendance.api';
-import { attendanceActionRecorded } from '@/utils/shiftAttendance';
+import { attendanceActionRecorded, isRecoveredRecord } from '@/utils/shiftAttendance';
 
 export function useShiftAttendance(enabled = true) {
   const { userToken } = useContext(AuthContext);
@@ -15,6 +15,7 @@ export function useShiftAttendance(enabled = true) {
   const [disabled, setDisabled] = useState(false);
   const [error, setError] = useState<string>();
   const [feedback, setFeedback] = useState<string>();
+  const [feedbackKey, setFeedbackKey] = useState<string>();
   const [pending, setPending] = useState<AttendanceAction>();
   const [needsReview, setNeedsReview] = useState(false);
   const focused = useRef(false);
@@ -30,18 +31,19 @@ export function useShiftAttendance(enabled = true) {
     setDisabled(false);
     setError(undefined);
     setFeedback(undefined);
+    setFeedbackKey(undefined);
     setPending(undefined);
     setNeedsReview(false);
     actionLock.current = false;
     return () => { epoch.current++; actionVersion.current++; read.current = null; };
   }, [userToken, enabled]);
 
-  const refresh = useCallback((force = false) => {
+  const refresh = useCallback((force = false, silent = false) => {
     if (!enabled || !userToken || !focused.current) return Promise.resolve(null);
     if (actionLock.current && !force) return Promise.resolve(null);
     if (!force && read.current) return read.current;
     const version = ++epoch.current;
-    setLoading(true);
+    if (!silent) setLoading(true);
     setError(undefined);
     const request = shiftAttendanceApi.list().then(next => {
       if (version !== epoch.current) return null;
@@ -63,7 +65,7 @@ export function useShiftAttendance(enabled = true) {
     }).finally(() => {
       if (version === epoch.current) {
         read.current = null;
-        setLoading(false);
+        if (!silent) setLoading(false);
       }
     });
     read.current = request;
@@ -88,9 +90,13 @@ export function useShiftAttendance(enabled = true) {
   }, [enabled, refresh, userToken]));
 
   const reload = async () => {
-    if (await refresh()) {
+    if (await refresh(true)) {
+      const wasReview = needsReview;
       setNeedsReview(false);
-      if (needsReview) setFeedback('Attendance refreshed. Check the current status before trying again.');
+      if (wasReview) {
+        setFeedback('Attendance refreshed. Check the current status before trying again.');
+        setFeedbackKey('attendanceRefreshedToast');
+      }
     }
   };
 
@@ -101,6 +107,7 @@ export function useShiftAttendance(enabled = true) {
     const operation = ++actionVersion.current;
     setPending(action);
     setFeedback(undefined);
+    setFeedbackKey(undefined);
     const version = ++epoch.current;
     read.current = null;
     setLoading(false);
@@ -109,6 +116,11 @@ export function useShiftAttendance(enabled = true) {
       if (version !== epoch.current) return;
       latestRecords.current = latestRecords.current.map(item => item.reservationId === next.reservationId ? next : item);
       setRecords(latestRecords.current);
+      if (action === 'check-out' && isRecoveredRecord(next)) {
+        setFeedback('Attendance closed for review.');
+        setFeedbackKey('attendanceClosedForReviewToast');
+      }
+      await refresh(true, true);
     } catch (cause) {
       if (version !== epoch.current) return;
       const failure = describeAttendanceError(cause);
@@ -124,10 +136,17 @@ export function useShiftAttendance(enabled = true) {
       if (failure.uncertain) {
         const confirmed = !!actual && attendanceActionRecorded(before, actual, action);
         setNeedsReview(!confirmed);
-        setFeedback(confirmed ? 'The server confirmed your attendance update.'
-          : 'Attendance update could not be confirmed. Refresh before trying again.');
+        if (confirmed && action === 'check-out' && actual && isRecoveredRecord(actual)) {
+          setFeedback('Attendance closed for review.');
+          setFeedbackKey('attendanceClosedForReviewToast');
+        } else {
+          setFeedback(confirmed ? 'The server confirmed your attendance update.'
+            : 'Attendance update could not be confirmed. Refresh before trying again.');
+          setFeedbackKey(confirmed ? 'attendanceConfirmedToast' : 'attendanceUncertainToast');
+        }
       } else {
         setFeedback(failure.message);
+        setFeedbackKey(failure.expired ? 'attendanceExpiredErr' : failure.messageKey);
       }
     } finally {
       if (operation === actionVersion.current) {
@@ -137,5 +156,5 @@ export function useShiftAttendance(enabled = true) {
     }
   };
 
-  return { records, loading, disabled, error, feedback, pending, needsReview, refresh, reload, submit };
+  return { records, loading, disabled, error, feedback, feedbackKey, pending, needsReview, refresh, reload, submit };
 }

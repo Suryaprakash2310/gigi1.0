@@ -429,6 +429,7 @@ test('monthly screen aborts superseded reads and binds refreshes to the active s
   const cleanups = [];
   const renderNode = (type, props, key) => ({ type, props, key });
   const { default: MonthlySalary } = load('src/screens/profile/MonthlySalary.tsx', {
+    '@/screens/EmpDashboard/dashboardState': load('src/screens/EmpDashboard/dashboardState.ts', {}),
     react: {
       useState: value => [value, next => updates.push(next)],
       useRef: current => ({ current }),

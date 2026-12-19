@@ -1,3 +1,7 @@
+import AvailabilityCard from './AvailabilityCard';
+import AvailabilityAlertModal from '@/components/ui/AvailabilityAlertModal';
+import type { AvailabilityFailure } from '@/api/operationalAvailability.api';
+import { useTranslation } from 'react-i18next';
 import React, { useState, useContext, useEffect, useMemo, useCallback, useRef } from "react";
 import { stopBookingSound } from "@/utils/BookingSoundManager";
 import {
@@ -15,8 +19,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import AppHeader from "../../components/AppHeader";
 import { WorkingModeToggle } from "./WorkingModeToggle";
 import ShiftAttendanceCard from "./ShiftAttendanceCard";
-import { availabilityReasons } from "@/api/operationalAvailability.api";
-import AppButton from "@/components/ui/AppButton";
 import { ClientRequestCard } from "./ClientRequestCard";
 import { SalaryEntryCard } from "@/components/profile/SalaryEntryCard";
 import { theme } from "../../theme/theme";
@@ -38,6 +40,8 @@ type TabNavProp = BottomTabNavigationProp<AppStackParamList, "BookingStack">;
 const { width } = Dimensions.get("window");
 
 export const EmpDashboard = () => {
+  const { t } = useTranslation("provider");
+  const [updatingTeam, setUpdatingTeam] = useState(false);
   const navigation = useNavigation<TabNavProp>();
   const insets = useSafeAreaInsets();
   const { userRole, userToken } = useContext(AuthContext);
@@ -58,7 +62,7 @@ export const EmpDashboard = () => {
   const isTeam = userRole === UserRole.MULTI_EMPLOYEE;
   const isSolo = userRole === UserRole.SINGLE_EMPLOYEE;
   const { mode, availability, loading: availabilityLoading, pending: availabilityPending,
-    message: availabilityMessage, refresh: refreshAvailability, update: updateAvailability } = operationalAvailability;
+    refresh: refreshAvailability, update: updateAvailability } = operationalAvailability;
   const usesV2 = isSolo && mode === 'v2';
   const legacyMode = !isSolo || mode === 'legacy';
   const pendingOffer = useRef(false);
@@ -75,6 +79,7 @@ export const EmpDashboard = () => {
   const [assignModalVisible, setAssignModalVisible] = useState(false);
   const [selectedJob, setSelectedJob] = useState<any>(null);
   const [loading, setLoading] = useState(false);
+  const [availabilityAlert, setAvailabilityAlert] = useState<AvailabilityFailure | null>(null);
   const [ownerAvailable, setOwnerAvailable] = useState(true);
   const [fetchedMembers, setFetchedMembers] = useState<any[]>([]);
   
@@ -191,6 +196,7 @@ export const EmpDashboard = () => {
     };
   }, [bookings, historyStats]);
 
+  const completedToday = (historyStats as any)?.todayCompleted ?? (historyStats as any)?.todayCompletedJobs;
   const handleViewCompletedHistory = () => {
     try {
       (navigation as any).navigate("RecentBookingHistory", {
@@ -218,7 +224,13 @@ export const EmpDashboard = () => {
     if (isSolo) {
       if (changingAvailability.current || pendingOffer.current || availabilityLoading || availabilityPending) return;
       if (usesV2) {
-        await updateAvailability(value);
+        const result = await updateAvailability(value);
+        if (!result?.ok) {
+          if (result?.failure && !result.failure.disabled) {
+            setAvailabilityAlert(result.failure);
+          }
+          return;
+        }
         try {
           await updateActiveStatus(value, 8000);
         } catch {
@@ -241,6 +253,7 @@ export const EmpDashboard = () => {
       return;
     }
     try {
+      setUpdatingTeam(true);
       setWorkingMode(value);
       await updateActiveStatus(value);
 
@@ -253,6 +266,8 @@ export const EmpDashboard = () => {
     } catch (err) {
       Alert.alert("Error", "Unable to change working mode");
       setWorkingMode(!value);
+    } finally {
+      setUpdatingTeam(false);
     }
   };
 
@@ -435,40 +450,8 @@ export const EmpDashboard = () => {
 
   const renderHeader = () => (
     <View style={styles.headerContainer}>
-      <WorkingModeToggle
-        value={usesV2 ? availability?.onlineIntent === true : workingMode}
-        onToggle={handleWorkingModeToggle}
-        disabled={isSolo && (availabilityLoading || availabilityPending ||
-          (!legacyMode && (!availability || operationalAvailability.needsReview)))}
-        label={legacyMode ? undefined : availability
-          ? `Online intent: ${availability.onlineIntent ? "ON" : "OFF"}`
-          : "Online intent unavailable"}
-      />
-      {isSolo && (usesV2 || !legacyMode || !!availabilityMessage) && (
-        <View style={styles.summaryContainer}>
-          {(availabilityLoading || availabilityPending) && (
-            <ActivityIndicator color={theme.colors.primary} accessibilityLabel="Checking availability" />
-          )}
-          {availability && (
-            <>
-              <Text style={styles.greeting}>
-                Operational availability
-              </Text>
-              <Text>{operationalAvailability.stale ? "Not verified" : availability.effectiveAvailable ? "Available" : "Unavailable"}</Text>
-              {!operationalAvailability.stale && !availability.effectiveAvailable && availabilityReasons(availability).map(reason => (
-                <Text key={reason} style={styles.subGreeting}>{reason}</Text>
-              ))}
-              <Text style={styles.subGreeting}>Job dispatch does not yet use this availability status.</Text>
-            </>
-          )}
-          {availabilityMessage && <Text accessibilityLiveRegion="polite" style={styles.subGreeting}>{availabilityMessage}</Text>}
-          {(availabilityMessage || usesV2) && (
-            <AppButton title="Refresh availability" variant="text" disabled={availabilityLoading || availabilityPending}
-              onPress={() => void refreshAvailability()} />
-          )}
-        </View>
-      )}
-
+      <WorkingModeToggle value={workingMode && !updatingTeam} disabled={updatingTeam}
+        label={updatingTeam ? t('changing') : undefined} onToggle={handleWorkingModeToggle} />
       <View style={styles.summaryContainer}>
         <Text style={styles.greeting}>
           {new Date().getHours() < 12
@@ -514,7 +497,7 @@ export const EmpDashboard = () => {
                     { color: workingMode ? "#10B981" : "#64748B" },
                   ]}
                 >
-                  {workingMode ? "ON" : "OFF"}
+                  {updatingTeam ? "…" : workingMode ? "ON" : "OFF"}
                 </Text>
               </View>
               <Text style={styles.statLabel}>Mode</Text>
@@ -563,8 +546,6 @@ export const EmpDashboard = () => {
           </View>
         </View>
       </View>
-      {isSolo && <ShiftAttendanceCard onMyShifts={() => navigation.navigate("ShiftTab")} />}
-      {isSolo && <SalaryEntryCard location="home" />}
     </View>
   );
 
@@ -575,7 +556,7 @@ export const EmpDashboard = () => {
   return (
     <View style={styles.container}>
       <AppHeader
-        title="Gigiman"
+        title="GIGIMAN"
         showBack={false}
         rightIcon="notifications-outline"
         onRightPress={() => navigation.navigate("NotificationScreen" as never)}
@@ -584,8 +565,26 @@ export const EmpDashboard = () => {
         data={!loading && (!isSolo || !activeBookingId)
           ? clientRequests.filter(offer => workingMode || offer.recovered)
           : []}
-        ListHeaderComponent={renderHeader()}
-        ListEmptyComponent={legacyMode && !workingMode ? (
+        ListHeaderComponent={isSolo ? <AvailabilityCard name={profile?.fullname || availability?.name || undefined}
+          open={navigateToBooking} toggle={handleWorkingModeToggle} /> : renderHeader()}
+        ListFooterComponent={isSolo ? (
+          <View style={{ paddingHorizontal: 16, gap: 12 }}>
+            <ShiftAttendanceCard onMyShifts={() => navigation.navigate("ShiftTab")}>
+              <SalaryEntryCard location="home" onJobs={handleViewCompletedHistory}
+                completedJobs={typeof completedToday === "number" ? completedToday : undefined} />
+              <TouchableOpacity accessibilityRole="button" style={styles.targets}
+                onPress={() => navigation.navigate("TargetsTab")}>
+                <Ionicons name="stats-chart" size={22} color="white" />
+                <Text style={styles.targetText}>{t("viewTargets")}</Text>
+                <Ionicons name="chevron-forward" size={21} color="white" />
+              </TouchableOpacity>
+            </ShiftAttendanceCard>
+            <TouchableOpacity accessibilityRole="button" onPress={handleViewCancelledHistory} style={{ minHeight: 48, justifyContent: "center" }}>
+              <Text style={{ fontSize: 16, color: "#033921" }}>{t("cancelled")} ›</Text>
+            </TouchableOpacity>
+          </View>
+        ) : null}
+        ListEmptyComponent={!isSolo && legacyMode && !workingMode ? (
           <View style={styles.offlineContainer}>
             <View style={styles.offlineContent}>
               <Text style={styles.offlineText}>You are Offline</Text>
@@ -633,7 +632,17 @@ export const EmpDashboard = () => {
           />
         )}
         contentContainerStyle={{
-          paddingBottom: 80 + insets.bottom,
+          paddingBottom: (isSolo ? 16 : 80) + insets.bottom,
+        }}
+      />
+
+      <AvailabilityAlertModal
+        visible={!!availabilityAlert}
+        failure={availabilityAlert}
+        onClose={() => setAvailabilityAlert(null)}
+        onViewShifts={() => {
+          setAvailabilityAlert(null);
+          navigation.navigate("ShiftTab");
         }}
       />
 
@@ -663,7 +672,9 @@ export const EmpDashboard = () => {
    STYLES (UNCHANGED)
 ====================================================== */
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: theme.colors.background },
+  container: { flex: 1, backgroundColor: "#F5F8F4" },
+  targets: { flexDirection: "row", alignItems: "center", gap: 12, padding: 18, backgroundColor: "#033921", borderRadius: 16 },
+  targetText: { flex: 1, color: "white", fontWeight: "600", fontSize: 16 },
   headerContainer: {
     paddingHorizontal: width * 0.05,
     paddingTop: 10,
