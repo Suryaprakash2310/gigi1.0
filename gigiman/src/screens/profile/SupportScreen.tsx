@@ -1,22 +1,52 @@
-import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Linking } from 'react-native';
+import React, { useState } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Alert, ActivityIndicator } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '@/theme/theme';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { EmpProfileStackParamList } from '@/navigation/EmpProfileStack';
+import { TicketAPI } from '@/api/ticket.api';
 
 type SupportScreenNavigationProp = NativeStackNavigationProp<EmpProfileStackParamList, 'Support'>;
 
 export default function SupportScreen() {
   const navigation = useNavigation<SupportScreenNavigationProp>();
+  const [requestingCall, setRequestingCall] = useState(false);
 
   const handleCallSupport = () => {
-    Linking.openURL('tel:+916379375619'); // Placeholder number
-  };
-
-  const handleWhatsAppSupport = () => {
-    Linking.openURL('https://wa.me/916379375619?text=Hello Gigiman Support, I need help regarding my job.');
+    if (requestingCall) return;
+    Alert.alert(
+      'Request Call Support',
+      'Send a callback request to the admin support team? They will be notified immediately and call you back.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Request Call',
+          onPress: async () => {
+            setRequestingCall(true);
+            try {
+              const res = await TicketAPI.createTicket({
+                supportType: 'Call',
+                category: 'Call Request',
+                priority: 'High',
+                message: 'Servicer requested a callback from Support.',
+              });
+              if (res?.success) {
+                Alert.alert(
+                  'Callback Requested',
+                  'Your call support request has been sent to the admin team. You will receive a call shortly.'
+                );
+              }
+            } catch (error) {
+              console.error('Failed to request call support:', error);
+              Alert.alert('Error', 'Could not send call request. Please try again.');
+            } finally {
+              setRequestingCall(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const commonIssues = [
@@ -77,29 +107,20 @@ export default function SupportScreen() {
           <TouchableOpacity 
             style={styles.actionBtn} 
             onPress={handleCallSupport}
+            disabled={requestingCall}
           >
             <View style={[styles.iconBox, { backgroundColor: '#E8F5E9' }]}>
-              <Ionicons name="call-outline" size={24} color="#4CAF50" />
+              {requestingCall ? (
+                <ActivityIndicator size="small" color="#4CAF50" />
+              ) : (
+                <Ionicons name="call-outline" size={24} color="#4CAF50" />
+              )}
             </View>
             <View style={styles.actionTextContainer}>
               <Text style={styles.actionTitle}>Call Support</Text>
-              <Text style={styles.actionDesc}>Instant voice call</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={20} color="#888" />
-          </TouchableOpacity>
-
-          <View style={styles.divider} />
-
-          <TouchableOpacity 
-            style={styles.actionBtn} 
-            onPress={handleWhatsAppSupport}
-          >
-            <View style={[styles.iconBox, { backgroundColor: '#E0F2F1' }]}>
-              <Ionicons name="logo-whatsapp" size={24} color="#25D366" />
-            </View>
-            <View style={styles.actionTextContainer}>
-              <Text style={styles.actionTitle}>WhatsApp Support</Text>
-              <Text style={styles.actionDesc}>Chat with us on WhatsApp</Text>
+              <Text style={styles.actionDesc}>
+                {requestingCall ? 'Sending request to admin...' : 'Request an urgent callback from admin'}
+              </Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color="#888" />
           </TouchableOpacity>

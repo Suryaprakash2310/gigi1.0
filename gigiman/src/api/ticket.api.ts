@@ -12,7 +12,7 @@ export interface TicketPayload {
 export interface Ticket {
   _id: string;
   raisedBy: string;
-  raisedByModel: 'Employee' | 'ToolShop' | 'User';
+  raisedByModel: 'SingleEmployee' | 'MultipleEmployee' | 'ToolShop' | 'User';
   message: string;
   category: string;
   supportType: 'Ticket' | 'Chat' | 'Call';
@@ -29,7 +29,7 @@ export interface TicketMessage {
   _id: string;
   ticket: string;
   sender: string;
-  senderModel: 'Admin' | 'Employee' | 'ToolShop' | 'User';
+  senderModel: 'Admin' | 'SingleEmployee' | 'MultipleEmployee' | 'ToolShop' | 'User';
   message: string;
   type: 'text' | 'image';
   createdAt: string;

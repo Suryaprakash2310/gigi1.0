@@ -1,4 +1,4 @@
-import React, { useState, useContext } from 'react';
+import React, { useState, useContext, useMemo, useEffect } from 'react';
 import { 
   View, 
   Text, 
@@ -17,6 +17,7 @@ import { useNavigation, useRoute, RouteProp } from '@react-navigation/native';
 import { EmpProfileStackParamList } from '@/navigation/EmpProfileStack';
 import { AuthContext } from '@/context/AuthContext';
 import { ProfileContext } from '@/context/ProfileContext';
+import { BookingHistoryContext } from '@/context/BookingHistoryContext';
 import { TicketAPI } from '@/api/ticket.api';
 import { formatBookingId } from '@/utils/booking.utils';
 
@@ -28,14 +29,29 @@ export default function RaiseIssueScreen() {
   const initialCategory = route.params?.category || '';
   const rawBookingId = route.params?.bookingId || '';
   const bookingNumberParam = (route.params as any)?.bookingNumber;
-  const displayBookingId = bookingNumberParam || (rawBookingId ? formatBookingId(rawBookingId) : '');
+  const initialDisplayBookingId = bookingNumberParam || (rawBookingId ? formatBookingId(rawBookingId) : '');
   
   const { profile } = useContext(ProfileContext);
+  const { bookings, loading: bookingsLoading, refresh: refreshBookings } = useContext(BookingHistoryContext);
 
+  const [selectedBookingId, setSelectedBookingId] = useState<string>(rawBookingId);
+  const [selectedBookingCode, setSelectedBookingCode] = useState<string>(initialDisplayBookingId);
   const [category, setCategory] = useState<string>(initialCategory);
   const [description, setDescription] = useState('');
   const [supportMode, setSupportMode] = useState<'Chat' | 'Call' | 'Ticket'>('Chat');
   const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    if (!bookings || bookings.length === 0) {
+      refreshBookings();
+    }
+  }, []);
+
+  const completedBookings = useMemo(() => {
+    return (bookings || []).filter(
+      (b) => typeof b.status === 'string' && b.status.toLowerCase() === 'completed'
+    );
+  }, [bookings]);
 
   const issueCategories = [
     'Customer not available',
@@ -71,15 +87,15 @@ export default function RaiseIssueScreen() {
 
     try {
       const issueMessage = description 
-        ? (displayBookingId ? `${description}\n[Booking ID: ${displayBookingId}]` : description)
-        : (displayBookingId ? `Issue: ${category} [Booking ID: ${displayBookingId}]` : `Issue: ${category}`);
+        ? (selectedBookingCode ? `${description}\n[Booking ID: ${selectedBookingCode}]` : description)
+        : (selectedBookingCode ? `Issue: ${category} [Booking ID: ${selectedBookingCode}]` : `Issue: ${category}`);
 
       const payload: any = {
         message: issueMessage,
         category: categoryMapper[category] || 'Complaint',
         supportType: supportMode,
-        bookingId: rawBookingId || "",
-        bookingNumber: displayBookingId || undefined,
+        bookingId: selectedBookingId || "",
+        bookingNumber: selectedBookingCode || undefined,
         priority: getPriority(category).charAt(0) + getPriority(category).slice(1).toLowerCase(), // Convert to Title Case to match model if needed
       };
 
@@ -116,12 +132,73 @@ export default function RaiseIssueScreen() {
         </View>
 
         <ScrollView style={styles.content} contentContainerStyle={{ paddingBottom: 40 }} showsVerticalScrollIndicator={false}>
-          {displayBookingId ? (
+          {selectedBookingCode ? (
             <View style={styles.contextCard}>
               <Ionicons name="information-circle" size={20} color={theme.colors.primary} />
-              <Text style={styles.contextText}>Reporting issue for Booking ID: {displayBookingId}</Text>
+              <Text style={styles.contextText}>Reporting issue for Booking ID: {selectedBookingCode}</Text>
             </View>
           ) : null}
+
+          <Text style={styles.label}>Select Completed Booking</Text>
+          {bookingsLoading && completedBookings.length === 0 ? (
+            <ActivityIndicator size="small" color={theme.colors.primary} style={{ marginBottom: 16, alignSelf: 'flex-start' }} />
+          ) : (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.bookingListContainer}
+              style={{ marginBottom: 20 }}
+            >
+              <TouchableOpacity
+                style={[
+                  styles.bookingCard,
+                  !selectedBookingId && styles.bookingCardSelected,
+                ]}
+                onPress={() => {
+                  setSelectedBookingId('');
+                  setSelectedBookingCode('');
+                }}
+              >
+                <Text style={[styles.bookingCodeText, !selectedBookingId && styles.bookingCodeTextSelected]}>
+                  General Issue
+                </Text>
+                <Text style={styles.bookingSubText}>Not tied to a booking</Text>
+              </TouchableOpacity>
+
+              {completedBookings.map((booking) => {
+                const code = booking.bookingCode || formatBookingId(booking._id);
+                const isSelected = selectedBookingId === booking._id;
+                const serviceLabel = booking.serviceName || booking.serviceCategoryName || 'Completed Service';
+                const dateLabel = booking.createdAt
+                  ? new Date(booking.createdAt).toLocaleDateString()
+                  : '';
+
+                return (
+                  <TouchableOpacity
+                    key={booking._id}
+                    style={[
+                      styles.bookingCard,
+                      isSelected && styles.bookingCardSelected,
+                    ]}
+                    onPress={() => {
+                      setSelectedBookingId(booking._id);
+                      setSelectedBookingCode(code);
+                    }}
+                  >
+                    <Text style={[styles.bookingCodeText, isSelected && styles.bookingCodeTextSelected]}>
+                      {code}
+                    </Text>
+                    <Text style={styles.bookingSubText} numberOfLines={1}>
+                      {serviceLabel}
+                    </Text>
+                    {dateLabel ? (
+                      <Text style={styles.bookingDateText}>{dateLabel}</Text>
+                    ) : null}
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+          )}
 
           <Text style={styles.label}>Select Category <Text style={styles.required}>*</Text></Text>
           <View style={styles.chipContainer}>
@@ -345,5 +422,41 @@ const styles = StyleSheet.create({
   },
   methodTextSelected: {
     color: theme.colors.primary,
+  },
+  bookingListContainer: {
+    gap: 10,
+    paddingRight: 8,
+  },
+  bookingCard: {
+    backgroundColor: '#fff',
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+    minWidth: 140,
+    maxWidth: 185,
+  },
+  bookingCardSelected: {
+    borderColor: theme.colors.primary,
+    backgroundColor: theme.colors.primary + '12',
+  },
+  bookingCodeText: {
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#222',
+    marginBottom: 2,
+  },
+  bookingCodeTextSelected: {
+    color: theme.colors.primary,
+  },
+  bookingSubText: {
+    fontSize: 12,
+    color: '#666',
+  },
+  bookingDateText: {
+    fontSize: 11,
+    color: '#999',
+    marginTop: 2,
   },
 });

@@ -68,37 +68,44 @@ export const GoogleStyleNavMap = React.forwardRef<GoogleStyleNavMapHandle, Googl
     const mapHtml = useMemo(() => {
       const initLat = vehicleLocation?.latitude || destination?.latitude || 20.5937;
       const initLng = vehicleLocation?.longitude || destination?.longitude || 78.9629;
-      const initZoom = vehicleLocation || destination ? 16 : 5;
+      const initZoom = vehicleLocation || destination ? 15.5 : 4.5;
+      const mapboxToken = (process.env.EXPO_PUBLIC_MAPBOX_TOKEN || '').trim();
 
       return `
       <!DOCTYPE html>
       <html>
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-          <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-          <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+          <link href="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.css" rel="stylesheet" />
+          <script src="https://api.mapbox.com/mapbox-gl-js/v3.9.4/mapbox-gl.js"></script>
           <style>
-            * { box-sizing: border-box; }
-            body { margin: 0; padding: 0; height: 100vh; width: 100vw; overflow: hidden; background: #E5E7EB; }
-            #map-tilt-stage {
+            * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+            html, body {
+              margin: 0;
+              padding: 0;
               height: 100%;
               width: 100%;
-              transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
-              transform-origin: 50% 65%;
+              overflow: hidden;
+              background: #E5E7EB;
+              touch-action: none;
+              -webkit-user-select: none;
+              user-select: none;
             }
-            #map-tilt-stage.nav-tilted {
-              transform: perspective(900px) rotateX(24deg) scale(1.14);
+            #map {
+              position: absolute;
+              top: 0;
+              bottom: 0;
+              left: 0;
+              right: 0;
+              width: 100%;
+              height: 100%;
+              touch-action: none;
             }
-            #map-rotate-stage {
-              height: 136%;
-              width: 136%;
-              margin-left: -18%;
-              margin-top: -18%;
-              transition: transform 0.2s ease-out;
-              transform-origin: 50% 50%;
+            .mapboxgl-ctrl-attrib, .mapboxgl-ctrl-logo {
+              opacity: 0.55;
+              transform: scale(0.8);
+              transform-origin: bottom left;
             }
-            #map-rotate-stage.rotating { transition: none; }
-            #map { height: 100%; width: 100%; }
             @keyframes gmap-pulse {
               0% { transform: scale(0.75); opacity: 0.85; }
               70% { transform: scale(1.75); opacity: 0; }
@@ -108,79 +115,12 @@ export const GoogleStyleNavMap = React.forwardRef<GoogleStyleNavMapHandle, Googl
           </style>
         </head>
         <body>
-          <div id="map-tilt-stage">
-            <div id="map-rotate-stage">
-              <div id="map"></div>
-            </div>
-          </div>
+          <div id="map"></div>
           <script>
-            var map = L.map('map', { zoomControl: false, attributionControl: false }).setView([${initLat}, ${initLng}], ${initZoom});
-            map.createPane('altRoutePane');
-            map.getPane('altRoutePane').style.zIndex = 430;
-            map.createPane('traveledPane');
-            map.getPane('traveledPane').style.zIndex = 440;
-            map.createPane('routePane');
-            map.getPane('routePane').style.zIndex = 450;
+            mapboxgl.accessToken = ${JSON.stringify(mapboxToken)};
 
-            var streetsLayer = L.tileLayer(${JSON.stringify(
-              process.env.EXPO_PUBLIC_MAPBOX_TOKEN
-                ? `https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/256/{z}/{x}/{y}@2x?access_token=${process.env.EXPO_PUBLIC_MAPBOX_TOKEN}`
-                : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png'
-            )}, {
-              maxZoom: 20,
-              tileSize: 256
-            });
-            var satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-              maxZoom: 20
-            });
-            streetsLayer.addTo(map);
-
-            window.setMapLayer = function(mode) {
-              if (mode === 'satellite') {
-                if (map.hasLayer(streetsLayer)) map.removeLayer(streetsLayer);
-                if (!map.hasLayer(satelliteLayer)) satelliteLayer.addTo(map);
-              } else {
-                if (map.hasLayer(satelliteLayer)) map.removeLayer(satelliteLayer);
-                if (!map.hasLayer(streetsLayer)) streetsLayer.addTo(map);
-              }
-            };
-
-            var destIcon = L.divIcon({
-              html: '<div id="dest-pin-upright" style="display:flex;flex-direction:column;align-items:center;transition:transform 0.2s ease-out;">' +
-                    '<div style="width:36px;height:36px;background:#EA4335;border-radius:50% 50% 50% 0;transform:rotate(-45deg);border:3px solid #fff;box-shadow:0 6px 14px rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;">' +
-                    '<div style="width:12px;height:12px;background:#fff;border-radius:50%;"></div>' +
-                    '</div>' +
-                    '<div style="width:14px;height:5px;background:rgba(0,0,0,0.28);border-radius:50%;margin-top:2px;"></div>' +
-                    '</div>',
-              iconSize: [36, 44],
-              iconAnchor: [18, 40],
-              className: ''
-            });
-
-            var vehicleIcon = L.divIcon({
-              html: '<div style="position:relative;width:54px;height:54px;display:flex;align-items:center;justify-content:center;">' +
-                    '<div class="gmap-pulse" style="position:absolute;width:50px;height:50px;border-radius:50%;background:rgba(26,115,232,0.35);"></div>' +
-                    '<div id="nav-arrow-puck" style="width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#2563EB,#1D4ED8);border:3.5px solid #FFFFFF;box-shadow:0 6px 16px rgba(29,78,216,0.55);display:flex;align-items:center;justify-content:center;">' +
-                    '<svg width="22" height="22" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/></svg>' +
-                    '</div></div>',
-              iconSize: [54, 54],
-              iconAnchor: [27, 27],
-              className: ''
-            });
-
-            var destMarker = null;
-            var vehicleMarker = null;
-            var traveledLayers = [];
-            var routeLayers = [];
-            var altRouteLayers = [];
-            var hasFittedInitial = false;
-            var followMode = true;
-            var is3DMode = true;
-            var headingUpMode = false;
-            var mapRotationDeg = 0;
-            var isProgrammaticMove = false;
-            var animFrameId = null;
-            var curLat = null, curLng = null, curHeading = 0;
+            var STREETS_STYLE = 'mapbox://styles/mapbox/streets-v12';
+            var SATELLITE_STYLE = 'mapbox://styles/mapbox/satellite-streets-v12';
 
             var CONGESTION_COLORS = {
               low: '#16A34A',
@@ -190,165 +130,300 @@ export const GoogleStyleNavMap = React.forwardRef<GoogleStyleNavMapHandle, Googl
               unknown: '#1A73E8'
             };
 
-            function updateTiltClass() {
-              var stage = document.getElementById('map-tilt-stage');
-              if (!stage) return;
-              if (is3DMode && followMode && vehicleMarker) {
-                stage.classList.add('nav-tilted');
-              } else {
-                stage.classList.remove('nav-tilted');
+            var map = new mapboxgl.Map({
+              container: 'map',
+              style: STREETS_STYLE,
+              center: [${initLng}, ${initLat}],
+              zoom: ${initZoom},
+              pitch: 0,
+              bearing: 0,
+              maxPitch: 70,
+              dragRotate: true,
+              touchZoomRotate: true,
+              touchPitch: true,
+              attributionControl: false
+            });
+
+            if (map.touchZoomRotate && map.touchZoomRotate.enableRotation) {
+              map.touchZoomRotate.enableRotation();
+            }
+
+            var styleReady = false;
+            var destMarker = null;
+            var vehicleMarker = null;
+            var hasFittedInitial = false;
+            var followMode = true;
+            var is3DMode = true;
+            var headingUpMode = false;
+            var userInteracting = false;
+            var animFrameId = null;
+            var curLat = null, curLng = null, curHeading = 0;
+
+            var lastDest = null;
+            var lastVehicle = null;
+            var lastTraveledPoints = null;
+            var lastRoutePayload = null;
+
+            function createDestElement() {
+              var el = document.createElement('div');
+              el.innerHTML =
+                '<div style="display:flex;flex-direction:column;align-items:center;">' +
+                '<div style="width:36px;height:36px;background:#EA4335;border-radius:50% 50% 50% 0;transform:rotate(-45deg);border:3px solid #fff;box-shadow:0 6px 14px rgba(0,0,0,0.4);display:flex;align-items:center;justify-content:center;">' +
+                '<div style="width:12px;height:12px;background:#fff;border-radius:50%;"></div>' +
+                '</div>' +
+                '<div style="width:14px;height:5px;background:rgba(0,0,0,0.28);border-radius:50%;margin-top:2px;"></div>' +
+                '</div>';
+              return el;
+            }
+
+            function createVehicleElement() {
+              var el = document.createElement('div');
+              el.style.width = '54px';
+              el.style.height = '54px';
+              el.style.display = 'flex';
+              el.style.alignItems = 'center';
+              el.style.justifyContent = 'center';
+              el.innerHTML =
+                '<div class="gmap-pulse" style="position:absolute;width:50px;height:50px;border-radius:50%;background:rgba(26,115,232,0.35);"></div>' +
+                '<div id="nav-arrow-puck" style="width:42px;height:42px;border-radius:50%;background:linear-gradient(135deg,#2563EB,#1D4ED8);border:3.5px solid #FFFFFF;box-shadow:0 6px 16px rgba(29,78,216,0.55);display:flex;align-items:center;justify-content:center;">' +
+                '<svg width="22" height="22" viewBox="0 0 24 24" fill="#FFFFFF"><path d="M12 2L4.5 20.29l.71.71L12 18l6.79 3 .71-.71z"/></svg>' +
+                '</div>';
+              return el;
+            }
+
+            function ensureRouteSourcesAndLayers() {
+              if (!map.getSource('alt-routes')) {
+                map.addSource('alt-routes', {
+                  type: 'geojson',
+                  data: { type: 'FeatureCollection', features: [] }
+                });
+                map.addLayer({
+                  id: 'alt-routes-line',
+                  type: 'line',
+                  source: 'alt-routes',
+                  layout: { 'line-cap': 'round', 'line-join': 'round' },
+                  paint: { 'line-color': '#94A3B8', 'line-width': 6, 'line-opacity': 0.7 }
+                });
+              }
+
+              if (!map.getSource('traveled-path')) {
+                map.addSource('traveled-path', {
+                  type: 'geojson',
+                  data: { type: 'FeatureCollection', features: [] }
+                });
+                map.addLayer({
+                  id: 'traveled-path-casing',
+                  type: 'line',
+                  source: 'traveled-path',
+                  layout: { 'line-cap': 'round', 'line-join': 'round' },
+                  paint: { 'line-color': '#FFFFFF', 'line-width': 9, 'line-opacity': 0.85 }
+                });
+                map.addLayer({
+                  id: 'traveled-path-line',
+                  type: 'line',
+                  source: 'traveled-path',
+                  layout: { 'line-cap': 'round', 'line-join': 'round' },
+                  paint: { 'line-color': '#64748B', 'line-width': 5, 'line-opacity': 0.9, 'line-dasharray': [2, 2] }
+                });
+              }
+
+              if (!map.getSource('main-route-base')) {
+                map.addSource('main-route-base', {
+                  type: 'geojson',
+                  data: { type: 'FeatureCollection', features: [] }
+                });
+                map.addLayer({
+                  id: 'main-route-shadow',
+                  type: 'line',
+                  source: 'main-route-base',
+                  layout: { 'line-cap': 'round', 'line-join': 'round' },
+                  paint: { 'line-color': '#0F172A', 'line-width': 14, 'line-opacity': 0.28 }
+                });
+                map.addLayer({
+                  id: 'main-route-casing',
+                  type: 'line',
+                  source: 'main-route-base',
+                  layout: { 'line-cap': 'round', 'line-join': 'round' },
+                  paint: { 'line-color': '#FFFFFF', 'line-width': 11, 'line-opacity': 0.94 }
+                });
+              }
+
+              if (!map.getSource('main-route-segments')) {
+                map.addSource('main-route-segments', {
+                  type: 'geojson',
+                  data: { type: 'FeatureCollection', features: [] }
+                });
+                map.addLayer({
+                  id: 'main-route-segments-line',
+                  type: 'line',
+                  source: 'main-route-segments',
+                  layout: { 'line-cap': 'round', 'line-join': 'round' },
+                  paint: {
+                    'line-color': ['coalesce', ['get', 'color'], '#1A73E8'],
+                    'line-width': 8,
+                    'line-opacity': 0.98
+                  }
+                });
               }
             }
 
-            function applyMapRotation(deg, immediate) {
-              mapRotationDeg = ((deg % 360) + 360) % 360;
-              var rotStage = document.getElementById('map-rotate-stage');
-              if (rotStage) {
-                if (immediate) rotStage.classList.add('rotating');
-                else rotStage.classList.remove('rotating');
-                rotStage.style.transform = 'rotate(' + mapRotationDeg + 'deg)';
-              }
-              var destPin = document.getElementById('dest-pin-upright');
-              if (destPin) {
-                destPin.style.transform = 'rotate(' + (-mapRotationDeg) + 'deg)';
-              }
-              if (window.ReactNativeWebView) {
-                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'mapRotationChanged', rotation: Math.round(mapRotationDeg) }));
-              }
-            }
+            map.on('style.load', function() {
+              styleReady = true;
+              ensureRouteSourcesAndLayers();
+              if (lastTraveledPoints) renderTraveledPath(lastTraveledPoints);
+              if (lastRoutePayload) renderRoute(lastRoutePayload);
+              if (lastDest) window.updateDestination(lastDest.lat, lastDest.lng);
+              if (lastVehicle) window.updateVehicleLocation(lastVehicle.lat, lastVehicle.lng, lastVehicle.heading);
+            });
 
-            var gestureStartAngle = null;
-            var gestureBaseRotation = 0;
-            function getTouchAngle(t1, t2) {
-              return Math.atan2(t2.clientY - t1.clientY, t2.clientX - t1.clientX) * 180 / Math.PI;
-            }
             var mapEl = document.getElementById('map');
-            mapEl.addEventListener('touchstart', function(e) {
-              if (e.touches && e.touches.length === 2) {
-                gestureStartAngle = getTouchAngle(e.touches[0], e.touches[1]);
-                gestureBaseRotation = mapRotationDeg;
-                headingUpMode = false;
-              }
+            mapEl.addEventListener('touchstart', function() {
+              userInteracting = true;
             }, { passive: true });
-            mapEl.addEventListener('touchmove', function(e) {
-              if (e.touches && e.touches.length === 2 && gestureStartAngle !== null) {
-                var angle = getTouchAngle(e.touches[0], e.touches[1]);
-                applyMapRotation(gestureBaseRotation + (angle - gestureStartAngle), true);
-              }
+            mapEl.addEventListener('touchend', function() {
+              userInteracting = false;
             }, { passive: true });
-            mapEl.addEventListener('touchend', function(e) {
-              if (!e.touches || e.touches.length < 2) {
-                gestureStartAngle = null;
-                var rotStage = document.getElementById('map-rotate-stage');
-                if (rotStage) rotStage.classList.remove('rotating');
-              }
+            mapEl.addEventListener('touchcancel', function() {
+              userInteracting = false;
             }, { passive: true });
 
             map.on('dragstart', function() {
-              if (isProgrammaticMove) return;
               if (followMode) {
                 followMode = false;
-                updateTiltClass();
                 if (window.ReactNativeWebView) {
                   window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'followModeChanged', following: false }));
                 }
               }
             });
 
-            function centerOnVehicle(lat, lng) {
-              isProgrammaticMove = true;
-              map.setView([lat, lng], Math.max(map.getZoom(), 17), { animate: true, duration: 0.45 });
-              // Slight downward camera offset in 3D mode keeps vehicle in lower-middle & upcoming road visible
-              if (is3DMode) {
-                map.panBy([0, -55], { animate: true, duration: 0.35 });
+            map.on('rotatestart', function() {
+              headingUpMode = false;
+            });
+
+            map.on('rotate', function() {
+              if (window.ReactNativeWebView) {
+                var deg = ((-map.getBearing() % 360) + 360) % 360;
+                window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'mapRotationChanged', rotation: Math.round(deg) }));
               }
-              setTimeout(function() { isProgrammaticMove = false; }, 500);
+            });
+
+            function centerOnVehicle(lat, lng) {
+              if (userInteracting) return;
+              map.easeTo({
+                center: [lng, lat],
+                zoom: Math.max(map.getZoom(), 16.5),
+                pitch: is3DMode ? 50 : 0,
+                bearing: headingUpMode ? curHeading : map.getBearing(),
+                duration: 450
+              });
             }
+
+            window.setMapLayer = function(mode) {
+              styleReady = false;
+              map.setStyle(mode === 'satellite' ? SATELLITE_STYLE : STREETS_STYLE);
+            };
 
             window.setFollowMode = function(val) {
               followMode = !!val;
-              updateTiltClass();
               if (followMode && vehicleMarker) {
-                var ll = vehicleMarker.getLatLng();
+                var ll = vehicleMarker.getLngLat();
                 centerOnVehicle(ll.lat, ll.lng);
               }
             };
 
             window.set3DMode = function(val) {
               is3DMode = !!val;
-              updateTiltClass();
+              map.easeTo({ pitch: is3DMode ? 50 : 0, duration: 400 });
             };
 
             window.setHeadingUpMode = function(val) {
               headingUpMode = !!val;
               if (headingUpMode) {
-                applyMapRotation(-curHeading, false);
+                map.easeTo({ bearing: curHeading, pitch: is3DMode ? 50 : 0, duration: 400 });
               } else {
-                applyMapRotation(0, false);
+                map.easeTo({ bearing: 0, duration: 400 });
               }
             };
 
             window.resetMapRotation = function() {
               headingUpMode = false;
-              applyMapRotation(0, false);
+              map.easeTo({ bearing: 0, duration: 350 });
             };
 
-            window.zoomIn = function() { map.zoomIn(); };
-            window.zoomOut = function() { map.zoomOut(); };
+            window.zoomIn = function() { map.zoomIn({ duration: 250 }); };
+            window.zoomOut = function() { map.zoomOut({ duration: 250 }); };
 
             window.fitAll = function() {
               followMode = false;
-              updateTiltClass();
-              var items = [];
-              if (destMarker) items.push(destMarker);
-              if (vehicleMarker) items.push(vehicleMarker);
-              traveledLayers.forEach(function(l) { items.push(l); });
-              routeLayers.forEach(function(l) { items.push(l); });
-              if (items.length > 0) {
-                var group = new L.featureGroup(items);
-                isProgrammaticMove = true;
-                map.fitBounds(group.getBounds().pad(0.22));
-                setTimeout(function() { isProgrammaticMove = false; }, 450);
+              var bounds = new mapboxgl.LngLatBounds();
+              var hasPoints = false;
+
+              if (destMarker) {
+                bounds.extend(destMarker.getLngLat());
+                hasPoints = true;
+              }
+              if (vehicleMarker) {
+                bounds.extend(vehicleMarker.getLngLat());
+                hasPoints = true;
+              }
+              if (Array.isArray(lastTraveledPoints)) {
+                lastTraveledPoints.forEach(function(p) {
+                  bounds.extend([p.longitude, p.latitude]);
+                  hasPoints = true;
+                });
+              }
+              if (lastRoutePayload && Array.isArray(lastRoutePayload.coordinates)) {
+                lastRoutePayload.coordinates.forEach(function(c) {
+                  bounds.extend([c[0], c[1]]);
+                  hasPoints = true;
+                });
+              }
+
+              if (hasPoints) {
+                map.fitBounds(bounds, { padding: 70, maxZoom: 17, duration: 600 });
               }
             };
 
             window.updateDestination = function(lat, lng) {
               if (!lat || !lng) return;
-              var ll = new L.LatLng(lat, lng);
+              lastDest = { lat: lat, lng: lng };
               if (!destMarker) {
-                destMarker = L.marker(ll, { icon: destIcon, zIndexOffset: 500 }).addTo(map);
+                destMarker = new mapboxgl.Marker({ element: createDestElement(), anchor: 'bottom' })
+                  .setLngLat([lng, lat])
+                  .addTo(map);
               } else {
-                destMarker.setLatLng(ll);
+                destMarker.setLngLat([lng, lat]);
               }
             };
 
             function applyHeading(deg) {
-              var puck = document.getElementById('nav-arrow-puck');
-              if (puck) puck.style.transform = 'rotate(' + deg + 'deg)';
+              if (vehicleMarker && vehicleMarker.setRotation) {
+                vehicleMarker.setRotation(deg);
+              }
             }
 
             window.updateVehicleLocation = function(lat, lng, heading) {
               if (!lat || !lng) return;
               var targetHeading = (heading !== undefined && heading !== null) ? Number(heading) : curHeading;
+              lastVehicle = { lat: lat, lng: lng, heading: targetHeading };
 
               if (!vehicleMarker) {
                 curLat = lat;
                 curLng = lng;
                 curHeading = targetHeading;
-                vehicleMarker = L.marker([lat, lng], { icon: vehicleIcon, zIndexOffset: 1000 }).addTo(map);
+                vehicleMarker = new mapboxgl.Marker({
+                  element: createVehicleElement(),
+                  rotationAlignment: 'map',
+                  pitchAlignment: 'map'
+                })
+                  .setLngLat([lng, lat])
+                  .addTo(map);
                 applyHeading(curHeading);
-                updateTiltClass();
+
                 if (!hasFittedInitial) {
                   hasFittedInitial = true;
-                  if (destMarker || routeLayers.length > 0) {
+                  if (destMarker || (lastRoutePayload && lastRoutePayload.coordinates && lastRoutePayload.coordinates.length >= 2)) {
                     window.fitAll();
-                    setTimeout(function() {
-                      if (followMode && vehicleMarker) {
-                        var ll = vehicleMarker.getLatLng();
-                        centerOnVehicle(ll.lat, ll.lng);
-                        updateTiltClass();
-                      }
-                    }, 1300);
                   } else {
                     centerOnVehicle(lat, lng);
                   }
@@ -373,11 +448,8 @@ export const GoogleStyleNavMap = React.forwardRef<GoogleStyleNavMapHandle, Googl
                 curLng = startLng + (lng - startLng) * ease;
                 curHeading = (startHead + headDelta * ease + 360) % 360;
 
-                vehicleMarker.setLatLng([curLat, curLng]);
+                vehicleMarker.setLngLat([curLng, curLat]);
                 applyHeading(curHeading);
-                if (headingUpMode) {
-                  applyMapRotation(-curHeading, false);
-                }
 
                 if (t < 1) {
                   animFrameId = requestAnimationFrame(step);
@@ -391,70 +463,93 @@ export const GoogleStyleNavMap = React.forwardRef<GoogleStyleNavMapHandle, Googl
               animFrameId = requestAnimationFrame(step);
             };
 
-            window.updateTraveledPath = function(points) {
+            function renderTraveledPath(points) {
+              if (!styleReady || !map.getSource('traveled-path')) return;
               if (!Array.isArray(points) || points.length < 2) return;
-              var latLngs = points.map(function(p) { return [p.latitude, p.longitude]; });
-              var newLayers = [
-                L.polyline(latLngs, {
-                  pane: 'traveledPane', color: '#FFFFFF', weight: 9, opacity: 0.85, lineCap: 'round', lineJoin: 'round'
-                }).addTo(map),
-                L.polyline(latLngs, {
-                  pane: 'traveledPane', color: '#64748B', weight: 6, opacity: 0.9, dashArray: '8, 8', lineCap: 'round', lineJoin: 'round'
-                }).addTo(map)
-              ];
-              traveledLayers.forEach(function(l) { map.removeLayer(l); });
-              traveledLayers = newLayers;
+              var coords = points.map(function(p) { return [p.longitude, p.latitude]; });
+              map.getSource('traveled-path').setData({
+                type: 'FeatureCollection',
+                features: [{
+                  type: 'Feature',
+                  geometry: { type: 'LineString', coordinates: coords }
+                }]
+              });
+            }
+
+            window.updateTraveledPath = function(points) {
+              lastTraveledPoints = points;
+              renderTraveledPath(points);
             };
 
-            window.updateRoute = function(payload) {
-              if (!payload) return;
+            function renderRoute(payload) {
+              if (!styleReady || !payload) return;
               var coords = payload.coordinates || [];
               var segments = payload.trafficSegments || [];
               var alts = payload.alternatives || [];
 
-              var newAltLayers = [];
-              alts.forEach(function(alt) {
-                var aCoords = alt && alt.geometry && alt.geometry.coordinates;
-                if (Array.isArray(aCoords) && aCoords.length >= 2) {
-                  var aLatLngs = aCoords.map(function(c) { return [c[1], c[0]]; });
-                  newAltLayers.push(L.polyline(aLatLngs, {
-                    pane: 'altRoutePane', color: '#94A3B8', weight: 7, opacity: 0.7, lineCap: 'round', lineJoin: 'round'
-                  }).addTo(map));
-                }
-              });
-              altRouteLayers.forEach(function(l) { map.removeLayer(l); });
-              altRouteLayers = newAltLayers;
-
-              if (coords.length < 2) return;
-              var fullLatLngs = coords.map(function(c) { return [c[1], c[0]]; });
-              var newLayers = [
-                L.polyline(fullLatLngs, {
-                  pane: 'routePane', color: '#0F172A', weight: 16, opacity: 0.34, lineCap: 'round', lineJoin: 'round'
-                }).addTo(map),
-                L.polyline(fullLatLngs, {
-                  pane: 'routePane', color: '#FFFFFF', weight: 13, opacity: 0.92, lineCap: 'round', lineJoin: 'round'
-                }).addTo(map)
-              ];
-
-              if (segments.length > 0) {
-                segments.forEach(function(seg) {
-                  if (!seg.coordinates || seg.coordinates.length < 2) return;
-                  var segLatLngs = seg.coordinates.map(function(pt) { return [pt.latitude, pt.longitude]; });
-                  var color = CONGESTION_COLORS[seg.congestion] || '#1A73E8';
-                  newLayers.push(L.polyline(segLatLngs, {
-                    pane: 'routePane', color: color, weight: 10.5, opacity: 0.98, lineCap: 'round', lineJoin: 'round'
-                  }).addTo(map));
+              if (map.getSource('alt-routes')) {
+                var altFeatures = [];
+                alts.forEach(function(alt) {
+                  var aCoords = alt && alt.geometry && alt.geometry.coordinates;
+                  if (Array.isArray(aCoords) && aCoords.length >= 2) {
+                    altFeatures.push({
+                      type: 'Feature',
+                      geometry: { type: 'LineString', coordinates: aCoords }
+                    });
+                  }
                 });
-              } else {
-                newLayers.push(L.polyline(fullLatLngs, {
-                  pane: 'routePane', color: '#1A73E8', weight: 10.5, opacity: 0.98, lineCap: 'round', lineJoin: 'round'
-                }).addTo(map));
+                map.getSource('alt-routes').setData({
+                  type: 'FeatureCollection',
+                  features: altFeatures
+                });
               }
 
-              routeLayers.forEach(function(l) { map.removeLayer(l); });
-              routeLayers = newLayers;
+              if (coords.length < 2) return;
 
-              if (!hasFittedInitial) {
+              if (map.getSource('main-route-base')) {
+                map.getSource('main-route-base').setData({
+                  type: 'FeatureCollection',
+                  features: [{
+                    type: 'Feature',
+                    geometry: { type: 'LineString', coordinates: coords }
+                  }]
+                });
+              }
+
+              if (map.getSource('main-route-segments')) {
+                var segFeatures = [];
+                if (segments.length > 0) {
+                  segments.forEach(function(seg) {
+                    if (!seg.coordinates || seg.coordinates.length < 2) return;
+                    segFeatures.push({
+                      type: 'Feature',
+                      properties: { color: CONGESTION_COLORS[seg.congestion] || '#1A73E8' },
+                      geometry: {
+                        type: 'LineString',
+                        coordinates: seg.coordinates.map(function(pt) { return [pt.longitude, pt.latitude]; })
+                      }
+                    });
+                  });
+                } else {
+                  segFeatures.push({
+                    type: 'Feature',
+                    properties: { color: '#1A73E8' },
+                    geometry: { type: 'LineString', coordinates: coords }
+                  });
+                }
+                map.getSource('main-route-segments').setData({
+                  type: 'FeatureCollection',
+                  features: segFeatures
+                });
+              }
+            }
+
+            window.updateRoute = function(payload) {
+              if (!payload) return;
+              lastRoutePayload = payload;
+              renderRoute(payload);
+
+              if (!hasFittedInitial && payload.coordinates && payload.coordinates.length >= 2) {
                 hasFittedInitial = true;
                 window.fitAll();
               }
@@ -504,9 +599,15 @@ export const GoogleStyleNavMap = React.forwardRef<GoogleStyleNavMapHandle, Googl
         <WebView
           ref={webViewRef}
           originWhitelist={['*']}
-          source={{ html: mapHtml }}
+          source={{ html: mapHtml, baseUrl: 'https://localhost' }}
           style={styles.webview}
           scrollEnabled={false}
+          bounces={false}
+          overScrollMode="never"
+          javaScriptEnabled={true}
+          domStorageEnabled={true}
+          mixedContentMode="always"
+          allowsInlineMediaPlayback={true}
           onLoadEnd={() => {
             setWebReady(true);
             onWebViewReady?.();
