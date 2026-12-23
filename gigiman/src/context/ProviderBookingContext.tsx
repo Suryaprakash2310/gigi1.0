@@ -27,6 +27,13 @@ export interface IncomingBooking {
   isScheduled?: boolean;
   scheduleDateTime?: string;
   createdAt?: string;
+  servicerName?: string;
+  durationInMinutes?: number | string;
+  hours?: number | string;
+  timeSlot?: string;
+  phoneNo?: string;
+  distance?: string;
+  distanceMeters?: number;
 }
 
 interface PickupDetails {
@@ -225,11 +232,11 @@ export function ProviderBookingProvider({ children }: any) {
       }
       if (!current()) return;
       if (payload === undefined && !assignment) return { offer: undefined, assignment };
-      const coords = payload ? parseCoordinates(payload.address) : null;
+      const coords = payload ? (parseCoordinates(payload) || parseCoordinates(payload.address)) : null;
       const expiresAt = payload ? offerDeadline(payload) : null;
       const offer: IncomingBooking | null = payload && expiresAt !== null && !activeIdRef.current ? {
         id: payload.bookingId,
-        name: "",
+        name: payload.user?.name || payload.user?.fullname || payload.userName || "",
         work: payload.service,
         serviceCategoryName: payload.service,
         address: payload.address,
@@ -242,6 +249,19 @@ export function ProviderBookingProvider({ children }: any) {
         expiresAt,
         offerToken: payload.offerToken,
         recovered: true,
+        servicerName: payload.servicerName,
+        durationInMinutes: payload.durationInMinutes,
+        hours: payload.hours ?? payload.hrs ?? payload.durationHours,
+        timeSlot: payload.timeSlot ?? payload.slot ?? payload.slotLabel,
+        phoneNo: payload.user?.phoneNo || payload.user?.phone || payload.user?.phoneNumber || payload.user?.phoneMasked || payload.userPhone || payload.phoneNo,
+        distance: typeof payload.distance === "string" ? payload.distance : undefined,
+        distanceMeters: typeof payload.distanceMeters === "number"
+          ? payload.distanceMeters
+          : typeof payload.distanceKm === "number"
+            ? payload.distanceKm * 1000
+            : typeof payload.distance === "number"
+              ? payload.distance * 1000
+              : undefined,
       } : null;
       setClientRequests(previous => {
         const existing = previous.find(item => item.recovered);

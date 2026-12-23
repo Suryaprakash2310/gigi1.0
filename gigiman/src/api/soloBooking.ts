@@ -40,6 +40,31 @@ export interface RecoveredOffer {
   createdAt?: string;
   isScheduled?: boolean;
   scheduleDateTime?: string;
+  durationInMinutes?: number | string;
+  hours?: number | string;
+  hrs?: number | string;
+  durationHours?: number | string;
+  timeSlot?: string;
+  slot?: string;
+  slotLabel?: string;
+  servicerName?: string;
+  location?: { type?: string; coordinates?: number[] };
+  coordinates?: number[];
+  userLocation?: { coordinates?: number[] };
+  distance?: string | number;
+  distanceKm?: number;
+  distanceMeters?: number;
+  user?: {
+    name?: string;
+    fullname?: string;
+    phoneNo?: string;
+    phone?: string;
+    phoneNumber?: string;
+    phoneMasked?: string;
+  };
+  userName?: string;
+  userPhone?: string;
+  phoneNo?: string;
 }
 
 export async function fetchRecoverableOffer(signal?: AbortSignal): Promise<(RecoveredOffer & { expiresAt: number }) | null> {

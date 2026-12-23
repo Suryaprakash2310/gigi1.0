@@ -7,15 +7,20 @@ import {
   StyleSheet,
   TouchableOpacity,
   Keyboard,
+  StyleProp,
+  ViewStyle,
 } from 'react-native';
 
 interface OtpInputProps {
   otpLength?: number;
   onOtpComplete: (otp: string) => void;
   onOtpChange?: (otp: string) => void;
+  onFocus?: () => void;
   resendEnabled?: boolean;
   resendTime?: number; // in seconds
   onResend?: () => void;
+  dismissOnComplete?: boolean;
+  containerStyle?: StyleProp<ViewStyle>;
 }
 
 export interface OtpInputRef {
@@ -30,14 +35,18 @@ const OtpInput = forwardRef<OtpInputRef, OtpInputProps>(
     otpLength = 4,
     onOtpComplete,
     onOtpChange,
+    onFocus,
     resendEnabled = true,
     resendTime = 60,
     onResend,
+    dismissOnComplete = true,
+    containerStyle,
   }, ref
   ) => {
     const [otp, setOtp] = useState<string[]>(Array(otpLength).fill(''));
+    const [focusedIndex, setFocusedIndex] = useState<number | null>(null);
     const [timer, setTimer] = useState<number>(resendTime);
-    const inputRefs = useRef<TextInput[]>([]);
+    const inputRefs = useRef<(TextInput | null)[]>([]);
 
     // Reset OTP array when length changes
     useEffect(() => {
@@ -60,7 +69,7 @@ const OtpInput = forwardRef<OtpInputRef, OtpInputProps>(
         inputRefs.current[0]?.focus();
       },
       setValue: (value: string) => {
-        const digits = value.split('').slice(0, otpLength);
+        const digits = value.replace(/[^0-9]/g, '').split('').slice(0, otpLength);
         const newOtp = Array(otpLength).fill('');
         digits.forEach((d, i) => (newOtp[i] = d));
         setOtp(newOtp);
@@ -77,10 +86,28 @@ const OtpInput = forwardRef<OtpInputRef, OtpInputProps>(
 
     // Handle text change for each box
     const handleChange = (text: string, index: number) => {
-
-      // Filter non-numeric
       const filtered = text.replace(/[^0-9]/g, '');
-      // If pasted multiple digits (paste-to-fill)
+
+      // Handle replacing an already-filled box when user types a single new digit
+      if (filtered.length === 2 && otp[index]) {
+        const nextChar = filtered[0] === otp[index] ? filtered[1] : filtered[0];
+        const newOtp = [...otp];
+        newOtp[index] = nextChar;
+        setOtp(newOtp);
+        const combined = newOtp.join('');
+        onOtpChange?.(combined);
+
+        if (index < otpLength - 1) {
+          inputRefs.current[index + 1]?.focus();
+        }
+        if (combined.length === otpLength) {
+          onOtpComplete(combined);
+          if (dismissOnComplete) Keyboard.dismiss();
+        }
+        return;
+      }
+
+      // If pasted multiple digits (paste-to-fill or SMS autofill)
       if (filtered.length > 1) {
         const chars = filtered.split('');
         const newOtp = [...otp];
@@ -92,7 +119,7 @@ const OtpInput = forwardRef<OtpInputRef, OtpInputProps>(
         onOtpChange?.(combined);
         if (combined.length === otpLength) {
           onOtpComplete(combined);
-          Keyboard.dismiss();
+          if (dismissOnComplete) Keyboard.dismiss();
         } else {
           inputRefs.current[Math.min(index + chars.length, otpLength - 1)]?.focus();
         }
@@ -100,19 +127,19 @@ const OtpInput = forwardRef<OtpInputRef, OtpInputProps>(
       }
 
       const newOtp = [...otp];
-      newOtp[index] = text;
+      newOtp[index] = filtered;
 
       setOtp(newOtp);
       const combined = newOtp.join('');
       onOtpChange?.(combined);
 
-      if (text && index < otpLength - 1) {
+      if (filtered && index < otpLength - 1) {
         inputRefs.current[index + 1]?.focus();
       }
 
       if (combined.length === otpLength) {
         onOtpComplete(combined);
-        Keyboard.dismiss();
+        if (dismissOnComplete) Keyboard.dismiss();
       }
     };
 
@@ -136,35 +163,55 @@ const OtpInput = forwardRef<OtpInputRef, OtpInputProps>(
     };
 
     return (
-      <View style={styles.container}>
+      <View style={[styles.container, containerStyle]}>
         <View style={styles.otpContainer}>
-          {otp.map((digit, index) => (
-            <TextInput
-              key={index}
-              ref={(ref) => { inputRefs.current[index] = ref! }}
-              style={styles.input}
-              keyboardType="number-pad"
-              maxLength={1}
-              value={digit}
-              onChangeText={(text) => handleChange(text, index)}
-              onKeyPress={(e) => handleKeyPress(e, index)}
-              returnKeyType="next"
-            />
-          ))}
+          {otp.map((digit, index) => {
+            const isFocused = focusedIndex === index;
+            const isFilled = digit !== '';
+            return (
+              <TextInput
+                key={index}
+                ref={(el) => { inputRefs.current[index] = el; }}
+                style={[
+                  styles.input,
+                  isFilled && styles.inputFilled,
+                  isFocused && styles.inputFocused,
+                ]}
+                keyboardType="number-pad"
+                maxLength={otpLength}
+                value={digit}
+                onChangeText={(text) => handleChange(text, index)}
+                onKeyPress={(e) => handleKeyPress(e, index)}
+                onFocus={() => {
+                  setFocusedIndex(index);
+                  onFocus?.();
+                }}
+                onBlur={() => {
+                  setFocusedIndex(prev => (prev === index ? null : prev));
+                }}
+                selectTextOnFocus
+                textContentType="oneTimeCode"
+                autoComplete="sms-otp"
+                cursorColor="#0D9488"
+                selectionColor="#0D9488"
+                returnKeyType={index === otpLength - 1 ? 'done' : 'next'}
+              />
+            );
+          })}
         </View>
 
-        <View style={styles.bottomContainer}>
-          <Text style={styles.text}>Didn't receive code?</Text>
-          {resendEnabled && (
-            timer > 0 ? (
+        {resendEnabled && (
+          <View style={styles.bottomContainer}>
+            <Text style={styles.text}>Didn&apos;t receive code?</Text>
+            {timer > 0 ? (
               <Text style={styles.timerText}> Resend 00:{timer < 10 ? `0${timer}` : timer}s</Text>
             ) : (
               <TouchableOpacity onPress={handleResend}>
                 <Text style={styles.resendText}> Resend</Text>
               </TouchableOpacity>
-            )
-          )}
-        </View>
+            )}
+          </View>
+        )}
       </View>
     );
   });
@@ -179,18 +226,34 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    marginVertical: 16,
+    marginVertical: 14,
+    gap: 10,
   },
   input: {
-    width: 48,
-    height: 60,
+    width: 52,
+    height: 58,
     borderWidth: 1.5,
-    borderColor: '#000',
-    borderRadius: 12,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    borderRadius: 14,
     textAlign: 'center',
     fontSize: 22,
-    color: '#000',
-    marginHorizontal: 4,
+    fontWeight: '700',
+    color: '#0F172A',
+  },
+  inputFilled: {
+    borderColor: '#0F766E',
+    backgroundColor: '#FFFFFF',
+  },
+  inputFocused: {
+    borderColor: '#0D9488',
+    borderWidth: 2,
+    backgroundColor: '#F0FDFA',
+    shadowColor: '#0D9488',
+    shadowOpacity: 0.18,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 6,
+    elevation: 3,
   },
   bottomContainer: {
     flexDirection: 'row',

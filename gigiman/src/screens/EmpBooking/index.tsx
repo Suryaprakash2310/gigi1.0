@@ -43,7 +43,7 @@ import { isActiveAssignment, isTerminalBooking } from '@/api/soloBooking';
 import { completionMethod, deliveryOutcomes, pendingDeliveryKey, storedDelivery, submitCapacityCompletion, type CompletionMethod, type DeliveryOutcome } from '@/api/providerCompletion';
 import { UserRole } from '@/utils/enums/CommonEnum';
 import * as Location from 'expo-location';
-import { parseCoordinates, reverseGeocodeCoordinates } from '@/utils/location';
+import { openGoogleMaps, parseCoordinates, reverseGeocodeCoordinates } from '@/utils/location';
 import { createOrder, paymentSuccessApi } from '@/api/payment.api';
 import { fetchPartRequestById } from '@/api/parts.api';
 import { AuthContext } from '@/context/AuthContext';
@@ -795,14 +795,28 @@ export const EmpBookingScreen = () => {
       }
     };
 
+    const onServiceApprovalError = ({ bookingId: id, message, statusCode }: any) => {
+      if (id && id !== bookingId) return;
+      setWaitingServiceApproval(false);
+      const isSlotConflict = statusCode === 409 || /protected capacity|slot not available/i.test(String(message || ""));
+      Alert.alert(
+        isSlotConflict ? "Slot Not Available" : "Error",
+        isSlotConflict
+          ? "Slot not available. You already have another booking in the next slot."
+          : (message || "Could not add extra service.")
+      );
+    };
+
     socket.on("service-approved", onServiceApproved);
     socket.on("service-rejected", onServiceRejected);
     socket.on("extra-service-response", onExtraServiceResponse);
+    socket.on("service-approval-error", onServiceApprovalError);
 
     return () => {
       socket.off("service-approved", onServiceApproved);
       socket.off("service-rejected", onServiceRejected);
       socket.off("extra-service-response", onExtraServiceResponse);
+      socket.off("service-approval-error", onServiceApprovalError);
     };
   }, [bookingId]);
 
@@ -986,6 +1000,32 @@ export const EmpBookingScreen = () => {
 
   const [sheetMode, setSheetMode] = useState<'collapsed' | 'half' | 'expanded'>('half');
   const sheetHeightAnim = useRef(new Animated.Value(Math.round(SCREEN_HEIGHT * 0.52))).current;
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [containerHeight, setContainerHeight] = useState(SCREEN_HEIGHT);
+  const bottomSheetScrollRef = useRef<ScrollView>(null);
+  const stepActionWrapperY = useRef(0);
+  const otpSectionY = useRef(0);
+
+  const keyboardBottomOffset =
+    keyboardHeight > 0
+      ? Math.max(0, keyboardHeight - Math.max(0, SCREEN_HEIGHT - containerHeight))
+      : 0;
+  const availableSheetHeight = Math.max(220, containerHeight - keyboardBottomOffset - 88);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setKeyboardHeight(e.endCoordinates?.height || 0);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   const animateToHeight = (toValue: number, mode: 'collapsed' | 'half' | 'expanded') => {
     setSheetMode(mode);
@@ -1092,6 +1132,7 @@ export const EmpBookingScreen = () => {
 
   // ✅ Verify OTP
   const handleVerifyOtp = async () => {
+    Keyboard.dismiss();
     if (!otp || otp.length !== 4) {
       Alert.alert("Enter valid OTP", "Please enter the complete 4-digit OTP.");
       return;
@@ -1404,36 +1445,79 @@ export const EmpBookingScreen = () => {
   }
 
   // =========================================================================
-  // 🗺️ 1. PRE-OTP TRACKING & NAVIGATION VIEW (FULL-SCREEN MAPBOX WITH OVERLAYS)
+  // 🗺️ 1. PRE-OTP TRACKING & NAVIGATION VIEW (FULL-SCREEN MAP + SCROLLABLE BOTTOM SHEET)
   // =========================================================================
   if (!otpVerified && isLeader) {
+    const isCollapsed = sheetMode === 'collapsed';
+    const isExpanded = sheetMode === 'expanded';
+    const activeSheetHeight = isExpanded
+      ? availableSheetHeight
+      : isCollapsed
+      ? COLLAPSED_HEIGHT
+      : Math.min(HALF_HEIGHT, availableSheetHeight);
+    const sheetAnimatedStyle = {
+      height: isExpanded ? availableSheetHeight : sheetHeightAnim,
+      maxHeight: availableSheetHeight,
+      bottom: keyboardBottomOffset,
+    };
+    const openExternalCustomerMaps = () => {
+      const dest =
+        (userLiveLocation ? parseCoordinates(userLiveLocation) : null) ||
+        parseCoordinates(job?.resolvedCoords) ||
+        parseCoordinates(job) ||
+        (typeof job?.address === "string" ? parseCoordinates(job.address) : null);
+      const origin = myLiveLocation
+        ? { latitude: myLiveLocation.latitude, longitude: myLiveLocation.longitude }
+        : myLocation
+        ? parseCoordinates(myLocation)
+        : null;
+      const fallbackAddr =
+        typeof job?.address === "string"
+          ? job.address
+          : job?.address?.address || "";
+      void openGoogleMaps(dest, origin, fallbackAddr).then((opened) => {
+        if (!opened) {
+          Alert.alert("Location Unavailable", "Customer coordinates are not available for Google Maps.");
+        }
+      });
+    };
+
     return (
-      <View style={styles.trackingFullScreenContainer}>
-        {/* MAP SECTION - Full-Bleed Mapbox Streets Vector Map with Live Marker & Route */}
-        <View style={styles.trackingMapArea}>
+      <KeyboardAvoidingView
+        style={styles.trackingFullScreenContainer}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+        onLayout={(e) => setContainerHeight(e.nativeEvent.layout.height)}
+      >
+        {/* FULL-SCREEN MAP BACKGROUND */}
+        <View style={StyleSheet.absoluteFillObject}>
           <EmbeddedTrackingMap
-            location={myLocation}
+            location={
+              myLiveLocation
+                ? { latitude: myLiveLocation.latitude, longitude: myLiveLocation.longitude, heading: myLiveLocation.heading ?? 0 }
+                : myLocation
+            }
             destination={
               userLiveLocation
                 ? (parseCoordinates(userLiveLocation) || undefined)
                 : (parseCoordinates(job) || (job?.address ? parseCoordinates(job.address) : undefined) || undefined)
             }
             isFullScreen={true}
+            controlsBottomOffset={activeSheetHeight + 12}
+            hideControls={isExpanded || keyboardHeight > 0}
             onRouteUpdated={setRouteInfo}
           />
         </View>
 
         {/* TOP FLOATING HEADER (Back Button + Navigation Instruction Pill + Report Issue) */}
-        <View style={styles.topFloatingHeader} pointerEvents="box-none">
+        <View style={styles.topFloatingHeader}>
           <TouchableOpacity
             style={styles.floatingRoundBtn}
             onPress={() => navigation.goBack()}
             activeOpacity={0.8}
           >
-            <Ionicons name="arrow-back" size={22} color="#1E293B" />
+            <Ionicons name="arrow-back" size={22} color="#033921" />
           </TouchableOpacity>
 
-          {/* Turn-by-Turn Navigation HUD Card */}
           <TouchableOpacity
             style={styles.floatingRoutePill}
             activeOpacity={0.88}
@@ -1447,7 +1531,7 @@ export const EmpBookingScreen = () => {
               styles.routePillIconCircle,
               routeInfo?.modifier?.includes('left') ? { backgroundColor: '#2563EB' } :
               routeInfo?.modifier?.includes('right') ? { backgroundColor: '#D97706' } :
-              { backgroundColor: '#0D9488' }
+              { backgroundColor: '#075331' }
             ]}>
               <Ionicons
                 name={getTurnIconName(routeInfo?.modifier, routeInfo?.currentStep?.type)}
@@ -1484,7 +1568,6 @@ export const EmpBookingScreen = () => {
             </View>
           </TouchableOpacity>
 
-          {/* Symmetrical Report Issue circular button */}
           <TouchableOpacity
             style={styles.floatingRoundBtn}
             onPress={() => (navigation as any).navigate("ProfileTab", { 
@@ -1500,312 +1583,320 @@ export const EmpBookingScreen = () => {
           </TouchableOpacity>
         </View>
 
-        {/* FLOATING ACTION BUTTON ON MAP (Only visible when sheet is expanded/half to quickly snap back to map) */}
-        {sheetMode !== 'collapsed' && (
-          <View style={styles.floatingMapToggleContainer} pointerEvents="box-none">
-            <TouchableOpacity
-              style={styles.floatingMapToggleBtn}
-              onPress={handleToggleFullMap}
-              activeOpacity={0.85}
-            >
-              <Ionicons
-                name="map"
-                size={16}
-                color="#FFFFFF"
-                style={{ marginRight: 6 }}
-              />
-              <Text style={styles.floatingMapToggleBtnText}>
-                Full Map
-              </Text>
-            </TouchableOpacity>
-          </View>
-        )}
-
-        {/* BOTTOM SHEET CARD (Collapsible, Draggable & Scrollable Booking Details) */}
-        <Animated.View style={[styles.bottomSheetContainer, { height: sheetHeightAnim }]}>
-          {/* Interactive Drag Handle Area */}
+        {/* BOTTOM SHEET (BOOKING DETAILS PINNED & SCROLLABLE AT BOTTOM) */}
+        <Animated.View style={[styles.bottomSheetContainer, sheetAnimatedStyle]}>
           <TouchableOpacity
             style={styles.dragHandleContainer}
-            activeOpacity={0.85}
-            onPress={() => {
-              if (sheetMode === 'collapsed') animateToHeight(HALF_HEIGHT, 'half');
-              else if (sheetMode === 'half') animateToHeight(EXPANDED_HEIGHT, 'expanded');
-              else animateToHeight(COLLAPSED_HEIGHT, 'collapsed');
-            }}
+            onPress={handleToggleExpandDetails}
+            activeOpacity={0.7}
           >
             <View style={styles.dragHandle} />
           </TouchableOpacity>
 
-          {/* Sheet Header Row with Mode Switch Button */}
+          {/* BOOKING DETAILS HEADER */}
           <View style={styles.sheetTopHeaderRow}>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 }}>
-              <Text style={styles.sheetHeaderTitle}>Booking Details</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, marginRight: 8 }}>
+              <Text style={styles.sheetHeaderTitle} numberOfLines={1}>Booking Details</Text>
               {bookingId ? (
                 <View style={styles.sheetBookingPill}>
-                  <Text style={styles.sheetBookingPillText}>{job?.bookingCode || (bookingId ? formatBookingId(bookingId) : '')}</Text>
+                  <Text style={styles.sheetBookingPillText} numberOfLines={1}>{job?.bookingCode || (bookingId ? formatBookingId(bookingId) : '')}</Text>
                 </View>
               ) : null}
             </View>
 
-            <TouchableOpacity
-              style={styles.sheetHeaderToggleBtn}
-              onPress={() => {
-                if (sheetMode === 'collapsed') {
-                  animateToHeight(HALF_HEIGHT, 'half');
-                } else if (sheetMode === 'half') {
-                  animateToHeight(EXPANDED_HEIGHT, 'expanded');
-                } else {
-                  animateToHeight(COLLAPSED_HEIGHT, 'collapsed');
-                }
-              }}
-              activeOpacity={0.8}
-            >
-              <Ionicons
-                name={sheetMode === 'collapsed' ? "chevron-up" : (sheetMode === 'expanded' ? "chevron-down" : "expand")}
-                size={15}
-                color="#0D9488"
-                style={{ marginRight: 4 }}
-              />
-              <Text style={styles.sheetHeaderToggleBtnText}>
-                {sheetMode === 'collapsed' ? 'View Details' : (sheetMode === 'expanded' ? 'Full Map' : 'Expand')}
-              </Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              {!isCollapsed && (
+                <TouchableOpacity
+                  style={styles.sheetHeaderToggleBtn}
+                  onPress={handleToggleExpandDetails}
+                  activeOpacity={0.8}
+                >
+                  <Ionicons
+                    name={isExpanded ? "chevron-down" : "chevron-up"}
+                    size={14}
+                    color="#0D9488"
+                    style={{ marginRight: 4 }}
+                  />
+                  <Text style={styles.sheetHeaderToggleBtnText}>
+                    {isExpanded ? "Half" : "Expand"}
+                  </Text>
+                </TouchableOpacity>
+              )}
+
+              <TouchableOpacity
+                style={styles.sheetHeaderToggleBtn}
+                onPress={handleToggleFullMap}
+                activeOpacity={0.8}
+              >
+                <Ionicons
+                  name={isCollapsed ? "list" : "expand"}
+                  size={14}
+                  color="#0D9488"
+                  style={{ marginRight: 4 }}
+                />
+                <Text style={styles.sheetHeaderToggleBtnText}>
+                  {isCollapsed ? "Details" : "Full Map"}
+                </Text>
+              </TouchableOpacity>
+            </View>
           </View>
 
-          {/* Mode 1: Collapsed Peek View (Shows compact info & instant action button) */}
-          {sheetMode === 'collapsed' ? (
+          {isCollapsed ? (
             <View style={styles.collapsedPeekContent}>
               <View style={styles.collapsedCustomerRow}>
                 <View style={styles.collapsedAvatar}>
-                  <Ionicons name="person" size={20} color="#0D9488" />
+                  <Ionicons name="person" size={18} color="#0D9488" />
                 </View>
-                <View style={{ flex: 1, marginRight: 8 }}>
+                <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
                   <Text style={styles.collapsedCustomerName} numberOfLines={1}>
-                    {job?.user?.fullname || job?.user?.name || job?.userName || job?.name || "Customer"}
+                    {job?.user?.fullname ||
+                      job?.user?.name ||
+                      job?.userName ||
+                      job?.name ||
+                      job?.userId?.fullname ||
+                      job?.userId?.name ||
+                      job?.customerName ||
+                      "Customer"}
                   </Text>
-                  {routeInfo ? (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 2 }}>
-                      <Text style={styles.collapsedLiveDistanceText} numberOfLines={1}>
-                        📍 {routeInfo.distance} • ⏱️ {routeInfo.duration}
-                      </Text>
-                      {getEstimatedArrival(routeInfo.duration) ? (
-                        <Text style={styles.collapsedLiveEtaText} numberOfLines={1}>
-                          (~{getEstimatedArrival(routeInfo.duration)})
-                        </Text>
-                      ) : null}
-                    </View>
-                  ) : (
-                    <Text style={styles.collapsedServiceName} numberOfLines={1}>
-                      {job?.serviceCategoryName || job?.service || job?.serviceName || "Service"} • ₹{totalCost}
-                    </Text>
-                  )}
+                  <Text style={styles.collapsedServiceName} numberOfLines={1}>
+                    {job?.serviceCategoryName ||
+                      job?.service ||
+                      job?.serviceName ||
+                      job?.categoryName ||
+                      job?.category ||
+                      "Service"}
+                  </Text>
                 </View>
-
-                {/* Direct Action Button in peek mode */}
-                {!tripStarted ? (
-                  <TouchableOpacity style={styles.collapsedActionBtn} onPress={handleStartTrip} activeOpacity={0.85}>
-                    <Ionicons name="play" size={15} color="#fff" style={{ marginRight: 4 }} />
-                    <Text style={styles.collapsedActionBtnText}>Start Trip</Text>
-                  </TouchableOpacity>
-                ) : !hasArrived ? (
-                  <TouchableOpacity style={[styles.collapsedActionBtn, { backgroundColor: '#EA580C' }]} onPress={handleArrived} activeOpacity={0.85}>
-                    <Ionicons name="location" size={15} color="#fff" style={{ marginRight: 4 }} />
-                    <Text style={styles.collapsedActionBtnText}>Arrived</Text>
-                  </TouchableOpacity>
-                ) : (
-                  <TouchableOpacity
-                    style={[styles.collapsedActionBtn, { backgroundColor: '#16A34A' }]}
-                    onPress={() => animateToHeight(EXPANDED_HEIGHT, 'expanded')}
-                    activeOpacity={0.85}
-                  >
-                    <Ionicons name="key" size={15} color="#fff" style={{ marginRight: 4 }} />
-                    <Text style={styles.collapsedActionBtnText}>Enter OTP</Text>
-                  </TouchableOpacity>
-                )}
+                <TouchableOpacity
+                  style={styles.collapsedGoBtn}
+                  onPress={openExternalCustomerMaps}
+                  activeOpacity={0.85}
+                >
+                  <Ionicons name="navigate" size={14} color="#FFFFFF" style={{ marginRight: 4 }} />
+                  <Text style={styles.collapsedActionBtnText}>Go</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.collapsedActionBtn}
+                  onPress={handleToggleFullMap}
+                  activeOpacity={0.85}
+                >
+                  <Text style={styles.collapsedActionBtnText}>Show</Text>
+                </TouchableOpacity>
               </View>
             </View>
           ) : (
-            /* Mode 2 & 3: Half & Expanded Scrollable View */
-            <KeyboardAvoidingView
-              behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            <ScrollView
+              ref={bottomSheetScrollRef}
               style={{ flex: 1 }}
+              contentContainerStyle={[
+                styles.bottomSheetScrollContent,
+                keyboardHeight > 0 && { paddingBottom: 24 },
+              ]}
+              showsVerticalScrollIndicator={true}
+              keyboardShouldPersistTaps="handled"
+              nestedScrollEnabled={true}
             >
-              <ScrollView
-                showsVerticalScrollIndicator={true}
-                contentContainerStyle={styles.bottomSheetScrollContent}
-                keyboardShouldPersistTaps="handled"
-                nestedScrollEnabled={true}
+
+          {/* Booking Details Card */}
+          <UserDetailContainer
+            name={
+              job?.user?.fullname ||
+              job?.user?.name ||
+              job?.userName ||
+              job?.name ||
+              job?.userId?.fullname ||
+              job?.userId?.name ||
+              job?.customerName ||
+              "Customer"
+            }
+            serviceCategoryName={
+              job?.serviceCategoryName ||
+              job?.service ||
+              job?.serviceName ||
+              job?.categoryName ||
+              job?.category ||
+              "-"
+            }
+            cost={`₹ ${totalCost}`}
+            advancePaid={advancePaid > 0 ? `₹ ${advancePaid}` : undefined}
+            remainingAmount={advancePaid > 0 ? `₹ ${remainingAmount}` : undefined}
+            address={
+              typeof job?.address === "string"
+                ? job.address
+                : (job?.address?.address ||
+                   [job?.address?.street, job?.address?.area, job?.address?.city, job?.address?.region].filter(Boolean).join(", ") ||
+                   "-")
+            }
+            employeeCount={String(job?.employeeCount || "1")}
+            durationInMinutes={
+              job?.durationInMinutes
+                ? `${job.durationInMinutes} mins`
+                : (job?.duration || job?.workingHours || "Not Provided")
+            }
+            serviceTime={
+              job?.scheduleDateTime
+                ? new Date(job.scheduleDateTime).toLocaleString(undefined, {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: true,
+                  })
+                : job?.createdAt
+                ? new Date(job.createdAt).toLocaleString(undefined, {
+                    month: "short",
+                    day: "numeric",
+                    year: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: true,
+                  })
+                : undefined
+            }
+            bookingNumber={job?.bookingCode || (bookingId ? formatBookingId(bookingId) : undefined)}
+            bookingStatus={job?.status === 'in_progress' ? 'In Progress' : 'Confirmed'}
+            coordinates={
+              (userLiveLocation ? parseCoordinates(userLiveLocation) : null) ||
+              job?.resolvedCoords ||
+              job?.coordinates ||
+              job?.location ||
+              job?.userLocation
+            }
+            originCoordinates={
+              myLiveLocation
+                ? { latitude: myLiveLocation.latitude, longitude: myLiveLocation.longitude }
+                : myLocation
+            }
+            onCallPress={isLeader ? confirmCall : undefined}
+            isCalling={calling}
+          />
+
+          {/* Assigned Helpers if any */}
+          {job?.teamHelpers?.length > 0 && (
+            <View style={[styles.teamContainer, { marginTop: 12 }]}>
+              <Text style={styles.teamTitle}>Assigned Helpers</Text>
+              {job.teamHelpers.map((helper: any, idx: number) => (
+                <View key={idx} style={styles.memberItem}>
+                  <Ionicons name="people" size={18} color="#075331" />
+                  <View style={styles.memberInfo}>
+                    <Text style={styles.memberName}>{helper.fullname || helper.storeName || "Helper"}</Text>
+                    <Text style={styles.memberRole}>Helper</Text>
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
+
+          {/* SEQUENTIAL STEP-BY-STEP ACTIONS (Step 1: Start Trip -> Step 2: I Have Arrived -> Step 3: Enter OTP) */}
+          <View
+            style={styles.stepActionWrapper}
+            onLayout={(e) => {
+              stepActionWrapperY.current = e.nativeEvent.layout.y;
+            }}
+          >
+            {/* STEP 1: START TRIP */}
+            {!tripStarted && (
+              <TouchableOpacity
+                style={styles.modernTripStartBtn}
+                onPress={handleStartTrip}
+                activeOpacity={0.85}
               >
-                {/* Booking Details Card */}
-                <UserDetailContainer
-                  name={
-                    job?.user?.fullname ||
-                    job?.user?.name ||
-                    job?.userName ||
-                    job?.name ||
-                    job?.userId?.fullname ||
-                    job?.userId?.name ||
-                    job?.customerName ||
-                    "Customer"
-                  }
-                  serviceCategoryName={
-                    job?.serviceCategoryName ||
-                    job?.service ||
-                    job?.serviceName ||
-                    job?.categoryName ||
-                    job?.category ||
-                    "-"
-                  }
-                  cost={`₹ ${totalCost}`}
-                  advancePaid={advancePaid > 0 ? `₹ ${advancePaid}` : undefined}
-                  remainingAmount={advancePaid > 0 ? `₹ ${remainingAmount}` : undefined}
-                  address={
-                    typeof job?.address === "string"
-                      ? job.address
-                      : (job?.address?.address ||
-                         [job?.address?.street, job?.address?.area, job?.address?.city, job?.address?.region].filter(Boolean).join(", ") ||
-                         "-")
-                  }
-                  employeeCount={String(job?.employeeCount || "1")}
-                  durationInMinutes={
-                    job?.durationInMinutes
-                      ? `${job.durationInMinutes} mins`
-                      : (job?.duration || job?.workingHours || "Not Provided")
-                  }
-                  serviceTime={
-                    job?.scheduleDateTime
-                      ? new Date(job.scheduleDateTime).toLocaleString(undefined, {
-                          month: "short",
-                          day: "numeric",
-                          year: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          hour12: true,
-                        })
-                      : job?.createdAt
-                      ? new Date(job.createdAt).toLocaleString(undefined, {
-                          month: "short",
-                          day: "numeric",
-                          year: "numeric",
-                          hour: "2-digit",
-                          minute: "2-digit",
-                          hour12: true,
-                        })
-                      : undefined
-                  }
-                  bookingNumber={job?.bookingCode || (bookingId ? formatBookingId(bookingId) : undefined)}
-                  bookingStatus={job?.status === 'in_progress' ? 'In Progress' : 'Confirmed'}
-                  coordinates={job?.resolvedCoords || job?.coordinates || job?.location || job?.userLocation}
-                  onCallPress={isLeader ? confirmCall : undefined}
-                  isCalling={calling}
+                <View style={styles.modernPlayCircle}>
+                  <Ionicons name="play" size={22} color="#FFFFFF" style={{ marginLeft: 2 }} />
+                </View>
+                <View style={{ marginLeft: 14, flex: 1 }}>
+                  <Text style={styles.modernTripStartTitle}>Start Trip</Text>
+                  <Text style={styles.modernTripStartSubtitle}>I&apos;m on my way to the customer</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={20} color="#FFFFFF" />
+              </TouchableOpacity>
+            )}
+
+            {/* STEP 2: ARRIVAL CONFIRMATION */}
+            {tripStarted && !hasArrived && (
+              <TouchableOpacity
+                style={styles.arrivedActionBtn}
+                onPress={handleArrived}
+                activeOpacity={0.85}
+              >
+                <Ionicons name="location-sharp" size={22} color="#fff" style={{ marginRight: 8 }} />
+                <Text style={styles.tripActionBtnText}>
+                  I Have Arrived at Location
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {/* STEP 3: OTP VERIFICATION */}
+            {hasArrived && (
+              <View
+                style={styles.otpStepContainer}
+                onLayout={(e) => {
+                  otpSectionY.current = e.nativeEvent.layout.y;
+                }}
+              >
+                <View style={styles.arrivedSuccessBanner}>
+                  <Ionicons name="checkmark-circle" size={20} color="#075331" style={{ marginRight: 8 }} />
+                  <Text style={styles.arrivedSuccessText}>
+                    Arrived at Customer Location!
+                  </Text>
+                </View>
+                <Text style={styles.subTitle}>
+                  Collect OTP from customer to start service
+                </Text>
+                <Text style={[styles.label, { marginBottom: 6, marginTop: 6 }]}>Enter 4-digit OTP:</Text>
+
+                <OtpInput
+                  onOtpChange={(code) => setOtp(code)}
+                  onOtpComplete={(code) => setOtp(code)}
+                  resendEnabled={false}
+                  dismissOnComplete={false}
+                  onFocus={() => {
+                    setTimeout(() => {
+                      bottomSheetScrollRef.current?.scrollTo({
+                        y: Math.max(0, stepActionWrapperY.current + otpSectionY.current - 12),
+                        animated: true,
+                      });
+                    }, 180);
+                  }}
                 />
 
-                {/* Assigned Helpers if any */}
-                {job?.teamHelpers?.length > 0 && (
-                  <View style={[styles.teamContainer, { marginTop: 10 }]}>
-                    <Text style={styles.teamTitle}>Assigned Helpers</Text>
-                    {job.teamHelpers.map((helper: any, idx: number) => (
-                      <View key={idx} style={styles.memberItem}>
-                        <Ionicons name="people" size={18} color="#666" />
-                        <View style={styles.memberInfo}>
-                          <Text style={styles.memberName}>{helper.fullname || helper.storeName || "Helper"}</Text>
-                          <Text style={styles.memberRole}>Helper</Text>
-                        </View>
-                      </View>
-                    ))}
-                  </View>
-                )}
-
-                {/* SEQUENTIAL STEP-BY-STEP ACTIONS (Step 1: Start Trip -> Step 2: I Have Arrived -> Step 3: Enter OTP) */}
-                <View style={styles.stepActionWrapper}>
-                  {/* STEP 1: START TRIP */}
-                  {!tripStarted && (
-                    <TouchableOpacity
-                      style={styles.modernTripStartBtn}
-                      onPress={handleStartTrip}
-                      activeOpacity={0.85}
-                    >
-                      <View style={styles.modernPlayCircle}>
-                        <Ionicons name="play" size={22} color="#FFFFFF" style={{ marginLeft: 2 }} />
-                      </View>
-                      <View style={{ marginLeft: 14 }}>
-                        <Text style={styles.modernTripStartTitle}>Start Trip</Text>
-                        <Text style={styles.modernTripStartSubtitle}>I&apos;m on my way to the customer</Text>
-                      </View>
-                    </TouchableOpacity>
-                  )}
-
-                  {/* STEP 2: ARRIVAL CONFIRMATION */}
-                  {tripStarted && !hasArrived && (
-                    <TouchableOpacity
-                      style={styles.arrivedActionBtn}
-                      onPress={handleArrived}
-                      activeOpacity={0.85}
-                    >
-                      <Ionicons name="location-sharp" size={24} color="#fff" style={{ marginRight: 8 }} />
-                      <Text style={styles.tripActionBtnText}>
-                        I Have Arrived at Location
-                      </Text>
-                    </TouchableOpacity>
-                  )}
-
-                  {/* STEP 3: OTP VERIFICATION */}
-                  {hasArrived && (
-                    <View style={styles.otpStepContainer}>
-                      <View style={styles.arrivedSuccessBanner}>
-                        <Ionicons name="checkmark-circle" size={20} color="#16A34A" style={{ marginRight: 8 }} />
-                        <Text style={styles.arrivedSuccessText}>
-                          Arrived at Customer Location!
-                        </Text>
-                      </View>
-                      <Text style={styles.subTitle}>
-                        Collect OTP from customer to start service
-                      </Text>
-                      <Text style={[styles.label, { marginBottom: 6, marginTop: 6 }]}>Enter 4-digit OTP:</Text>
-
-                      <OtpInput
-                        onOtpChange={(code) => setOtp(code)}
-                        onOtpComplete={(code) => setOtp(code)}
-                        resendEnabled={false}
-                      />
-
-                      <View style={{ width: '100%', alignItems: 'center', marginTop: 16 }}>
-                        <BottomButton
-                          onPress={handleVerifyOtp}
-                          title="Verify & Start Work"
-                          loading={isVerifyingOtp}
-                          disabled={isVerifyingOtp || otp.length !== 4}
-                          widthCount={0.88}
-                        />
-                      </View>
-                    </View>
-                  )}
+                <View style={{ width: '100%', alignItems: 'center', marginTop: 16 }}>
+                  <BottomButton
+                    onPress={handleVerifyOtp}
+                    title="Verify & Start Work"
+                    loading={isVerifyingOtp}
+                    disabled={isVerifyingOtp || otp.length !== 4}
+                    widthCount={0.88}
+                  />
                 </View>
+              </View>
+            )}
+          </View>
 
-                {/* Pickup Details if any */}
-                {pickupDetails && !partsCollected && (
-                  <View style={[styles.shopContainer, { marginTop: 12 }]}>
-                    <Text style={{ fontSize: 18, fontWeight: 'bold', marginBottom: 8 }}>Parts Ready for Pickup 🏪</Text>
-                    <Text style={styles.shopName}>Shop: {pickupDetails.shop?.name}</Text>
-                    <Text style={styles.shopAddress}>Address: {pickupDetails.shop?.address}</Text>
+          {/* Pickup Details if any */}
+          {pickupDetails && !partsCollected && (
+            <View style={[styles.shopContainer, { marginTop: 12 }]}>
+              <Text style={{ fontSize: 18, fontWeight: 'bold', marginBottom: 8 }}>Parts Ready for Pickup 🏪</Text>
+              <Text style={styles.shopName}>Shop: {pickupDetails.shop?.name}</Text>
+              <Text style={styles.shopAddress}>Address: {pickupDetails.shop?.address}</Text>
 
-                    <View style={{ marginVertical: 8, backgroundColor: '#fff', padding: 8, borderRadius: 8 }}>
-                      <Text style={{ fontWeight: '600', marginBottom: 4 }}>Items:</Text>
-                      {Array.isArray(pickupDetails.parts) && pickupDetails.parts.map((p: any, i: number) => (
-                        <Text key={i} style={{ fontSize: 14 }}>• {p.partName || p.partsname} x {p.quantity}</Text>
-                      ))}
-                      <Text style={{ marginTop: 4, fontWeight: 'bold' }}>Total Cost: ₹{pickupDetails.totalCost}</Text>
-                    </View>
+              <View style={{ marginVertical: 8, backgroundColor: '#fff', padding: 8, borderRadius: 8 }}>
+                <Text style={{ fontWeight: '600', marginBottom: 4 }}>Items:</Text>
+                {Array.isArray(pickupDetails.parts) && pickupDetails.parts.map((p: any, i: number) => (
+                  <Text key={i} style={{ fontSize: 14 }}>• {p.partName || p.partsname} x {p.quantity}</Text>
+                ))}
+                <Text style={{ marginTop: 4, fontWeight: 'bold' }}>Total Cost: ₹{pickupDetails.totalCost}</Text>
+              </View>
 
-                    <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
-                      <Text style={styles.shopOtp}>Pickup OTP: </Text>
-                      <Text style={[styles.shopOtp, { fontSize: 24, color: theme.colors.primary }]}>{pickupDetails.otp}</Text>
-                    </View>
-                    <Text style={{ fontSize: 12, color: '#666' }}>Show this OTP to the shop keeper</Text>
-                  </View>
-                )}
-              </ScrollView>
-            </KeyboardAvoidingView>
+              <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
+                <Text style={styles.shopOtp}>Pickup OTP: </Text>
+                <Text style={[styles.shopOtp, { fontSize: 24, color: '#075331' }]}>{pickupDetails.otp}</Text>
+              </View>
+              <Text style={{ fontSize: 12, color: '#666' }}>Show this OTP to the shop keeper</Text>
+            </View>
+          )}
+            </ScrollView>
           )}
         </Animated.View>
 
@@ -1869,7 +1960,7 @@ export const EmpBookingScreen = () => {
             </View>
           </View>
         </Modal>
-      </View>
+      </KeyboardAvoidingView>
     );
   }
 
@@ -2001,6 +2092,18 @@ export const EmpBookingScreen = () => {
               }
               bookingNumber={job?.bookingCode || (bookingId ? formatBookingId(bookingId) : undefined)}
               bookingStatus={job?.status === 'in_progress' ? 'In Progress' : 'Confirmed'}
+              coordinates={
+                (userLiveLocation ? parseCoordinates(userLiveLocation) : null) ||
+                job?.resolvedCoords ||
+                job?.coordinates ||
+                job?.location ||
+                job?.userLocation
+              }
+              originCoordinates={
+                myLiveLocation
+                  ? { latitude: myLiveLocation.latitude, longitude: myLiveLocation.longitude }
+                  : myLocation
+              }
               onCallPress={isLeader ? confirmCall : undefined}
               isCalling={calling}
             />
@@ -2307,7 +2410,6 @@ export const EmpBookingScreen = () => {
                       Job Actions & Completion
                     </Text>
 
-                    {/* 🛠 Action Cards Grid */}
                     <View style={styles.actionGrid}>
                       <TouchableOpacity
                         style={styles.actionCard}
@@ -2350,7 +2452,6 @@ export const EmpBookingScreen = () => {
                       </View>
                     )}
 
-                    {/* 💳 Payment & Completion Section */}
                     <View style={styles.paymentSection}>
                       <Text style={styles.paymentTitle}>Payment & Completion</Text>
 
@@ -2466,7 +2567,7 @@ const styles = StyleSheet.create({
   deliveryContent: { padding: 18, gap: 10 },
   deliveryOption: { minHeight: 48, justifyContent: 'center', borderWidth: 1, borderColor: theme.colors.border, padding: 10, borderRadius: 8 },
   deliverySelected: { borderColor: theme.colors.primary, backgroundColor: '#E8F3EF' },
-  container: { flex: 1, padding: 14, backgroundColor: '#F8FAFC' },
+  container: { flex: 1, padding: 14, backgroundColor: '#F5F7F5' },
   loaderContainer: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   subTitle: { ...theme.typography.subheading, fontWeight: 'bold' },
   actionGrid: {
@@ -2478,17 +2579,12 @@ const styles = StyleSheet.create({
   actionCard: {
     flex: 1,
     backgroundColor: '#fff',
-    borderRadius: 16,
+    borderRadius: 18,
     padding: 16,
     alignItems: 'center',
     justifyContent: 'center',
     borderWidth: 1,
-    borderColor: '#F0F0F0',
-    elevation: 4,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
+    borderColor: '#E0E9E2',
   },
   actionCardIcon: {
     width: 52,
@@ -2507,21 +2603,15 @@ const styles = StyleSheet.create({
   paymentSection: {
     padding: 16,
     backgroundColor: '#fff',
-    borderRadius: 20,
+    borderRadius: 18,
     borderWidth: 1,
-    borderColor: '#EEEEEE',
-    elevation: 2,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 5,
+    borderColor: '#E0E9E2',
   },
   paymentTitle: {
     fontSize: 16,
-    fontWeight: '800',
-    color: '#1a2e4a',
-    marginBottom: 16,
-    letterSpacing: 0.3,
+    fontWeight: '700',
+    color: '#033921',
+    marginBottom: 14,
   },
   paymentButton: {
     flexDirection: 'row',
@@ -2593,68 +2683,52 @@ const styles = StyleSheet.create({
     alignItems: 'stretch',
   },
   modernTripStartBtn: {
-    backgroundColor: '#059669', // Emerald/Teal matching reference
+    backgroundColor: '#1A3C2E',
     flexDirection: 'row',
     paddingVertical: 14,
     paddingHorizontal: 18,
-    borderRadius: 18,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'flex-start',
-    shadowColor: '#059669',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3,
-    shadowRadius: 8,
-    elevation: 4,
   },
   modernPlayCircle: {
     width: 44,
     height: 44,
     borderRadius: 22,
-    backgroundColor: '#047857',
+    backgroundColor: '#075331',
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: 'rgba(255, 255, 255, 0.2)',
   },
   modernTripStartTitle: {
     color: '#FFFFFF',
-    fontWeight: '800',
-    fontSize: 17,
-    letterSpacing: -0.2,
+    fontWeight: '700',
+    fontSize: 16,
   },
   modernTripStartSubtitle: {
-    color: '#D1FAE5',
+    color: '#D1E7DD',
     fontSize: 12,
     marginTop: 2,
     fontWeight: '500',
   },
   tripStartBtn: {
-    backgroundColor: '#0D9488',
+    backgroundColor: '#1A3C2E',
     flexDirection: 'row',
     paddingVertical: 14,
     paddingHorizontal: 20,
-    borderRadius: 12,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#0D9488',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 5,
-    elevation: 3,
   },
   arrivedActionBtn: {
-    backgroundColor: '#059669',
+    backgroundColor: '#1A3C2E',
     flexDirection: 'row',
-    paddingVertical: 14,
+    paddingVertical: 15,
     paddingHorizontal: 20,
-    borderRadius: 12,
+    borderRadius: 16,
     alignItems: 'center',
     justifyContent: 'center',
-    shadowColor: '#059669',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 5,
-    elevation: 3,
   },
   tripActionBtnText: {
     color: '#fff',
@@ -2809,9 +2883,57 @@ const styles = StyleSheet.create({
     color: '#64748B',
   },
   // Full-screen Mapbox Tracking & Bottom Sheet Layout
+  unifiedTopBar: {
+    paddingTop: Platform.OS === 'android' ? (StatusBar.currentHeight || 24) + 10 : 52,
+    paddingHorizontal: 16,
+    paddingBottom: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#F5F7F5',
+  },
+  unifiedScrollContent: {
+    paddingHorizontal: 16,
+    paddingTop: 6,
+    paddingBottom: 40,
+  },
+  inlineMapCard: {
+    height: 290,
+    borderRadius: 18,
+    overflow: 'hidden',
+    borderWidth: 1,
+    borderColor: '#E0E9E2',
+    backgroundColor: '#E2E8F0',
+    marginBottom: 16,
+    position: 'relative',
+  },
+  mapOpenMapsBtn: {
+    position: 'absolute',
+    right: 12,
+    bottom: 12,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#1A3C2E',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    gap: 6,
+  },
+  mapOpenMapsText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  unifiedDetailsHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 10,
+  },
   trackingFullScreenContainer: {
     flex: 1,
-    backgroundColor: '#0F172A',
+    backgroundColor: '#F5F7F5',
   },
   topFloatingHeader: {
     position: 'absolute',
@@ -3132,6 +3254,20 @@ const styles = StyleSheet.create({
     color: '#64748B',
     marginTop: 2,
   },
+  collapsedGoBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#2563EB',
+    paddingVertical: 8,
+    paddingHorizontal: 11,
+    borderRadius: 12,
+    marginRight: 6,
+    shadowColor: '#2563EB',
+    shadowOpacity: 0.25,
+    shadowOffset: { width: 0, height: 2 },
+    shadowRadius: 4,
+    elevation: 2,
+  },
   collapsedActionBtn: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -3171,15 +3307,15 @@ const styles = StyleSheet.create({
   },
   otpStepContainer: {
     backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: '#E2E8F0',
-    shadowColor: '#000',
-    shadowOpacity: 0.06,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 6,
-    elevation: 2,
+    borderRadius: 20,
+    padding: 18,
+    borderWidth: 1.5,
+    borderColor: '#99F6E4',
+    shadowColor: '#0D9488',
+    shadowOpacity: 0.1,
+    shadowOffset: { width: 0, height: 4 },
+    shadowRadius: 10,
+    elevation: 4,
   },
   arrivedSuccessBanner: {
     flexDirection: 'row',

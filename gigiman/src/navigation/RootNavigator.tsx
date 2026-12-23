@@ -9,6 +9,7 @@ import { UserRole } from '../utils/enums/CommonEnum';
 import { View, ActivityIndicator } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import BookingSocketListener from '@/listeners/BookingListener';
+import { BookingRequestModal } from '@/components/booking/BookingRequestModal';
 import NotificationScreen from '../screens/NotificationScreen';
 import RecentBookingHistoryScreen from '../screens/profile/RecentBookingHistoryScreen';
 
@@ -27,6 +28,7 @@ export default function RootNavigator() {
     <SafeAreaProvider>
       <NavigationContainer>
         <BookingSocketListener />
+        <BookingRequestModal />
         {!userToken ? (
           <AuthStack />
         ) : (

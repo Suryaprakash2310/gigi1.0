@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useRef, useState } from 'react';
 import {
   View,
   Text,
@@ -12,6 +12,13 @@ import {
 import { Ionicons } from '@expo/vector-icons';
 import { theme } from '../../theme/theme';
 import { parseCoordinates, reverseGeocodeCoordinates } from '@/utils/location';
+import { ProfileContext } from '@/context/ProfileContext';
+import {
+  formatBookingHours,
+  formatBookingTimeSlot,
+  resolveBookingDistance,
+  resolveServicerName,
+} from '@/utils/bookingRequestDetails';
 
 const { width } = Dimensions.get('window');
 
@@ -29,7 +36,13 @@ interface ClientRequest {
   name: string;
   serviceCategoryName?: string;
   cost?: string;
-  durationInMinutes?: string;
+  durationInMinutes?: number | string;
+  hours?: number | string;
+  timeSlot?: string;
+  servicerName?: string;
+  phoneNo?: string;
+  distance?: string;
+  distanceMeters?: number;
   address?: string;
   coordinates?: any;
   location?: any;
@@ -77,6 +90,7 @@ export const ClientRequestCard: React.FC<ClientRequestCardProps> = ({
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const translateY = useRef(new Animated.Value(20)).current;
   const progressAnim = useRef(new Animated.Value(1)).current;
+  const { profile } = useContext(ProfileContext);
   const [remaining, setRemaining] = useState<number>(0);
   const [expired, setExpired] = useState(false);
   const [displayAddress, setDisplayAddress] = useState<string>(data.address || '');
@@ -328,16 +342,39 @@ export const ClientRequestCard: React.FC<ClientRequestCardProps> = ({
       {/* META DETAILS CHIPS */}
       {role !== 'toolshop' && (
         <View style={styles.metaChipsRow}>
-          {data.durationInMinutes ? (
+          <View style={styles.metaChip}>
+            <Ionicons name="person-circle-outline" size={13} color="#64748B" />
+            <Text style={styles.metaChipText}>
+              Servicer: {resolveServicerName(data.servicerName, profile)}
+            </Text>
+          </View>
+
+          <View style={styles.metaChip}>
+            <Ionicons name="time-outline" size={13} color="#64748B" />
+            <Text style={styles.metaChipText}>
+              {formatBookingHours(data.hours, data.durationInMinutes)}
+            </Text>
+          </View>
+
+          <View style={styles.metaChip}>
+            <Ionicons name="calendar-outline" size={13} color="#64748B" />
+            <Text style={styles.metaChipText}>
+              {formatBookingTimeSlot(data) || formattedTime}
+            </Text>
+          </View>
+
+          {data.phoneNo ? (
             <View style={styles.metaChip}>
-              <Ionicons name="time-outline" size={13} color="#64748B" />
-              <Text style={styles.metaChipText}>{data.durationInMinutes}</Text>
+              <Ionicons name="call-outline" size={13} color="#64748B" />
+              <Text style={styles.metaChipText}>{data.phoneNo}</Text>
             </View>
           ) : null}
 
           <View style={styles.metaChip}>
-            <Ionicons name="calendar-outline" size={13} color="#64748B" />
-            <Text style={styles.metaChipText}>{formattedTime}</Text>
+            <Ionicons name="navigate-outline" size={13} color="#64748B" />
+            <Text style={styles.metaChipText}>
+              {resolveBookingDistance(data, parseCoordinates(profile))}
+            </Text>
           </View>
 
           {employeeCount > 1 ? (

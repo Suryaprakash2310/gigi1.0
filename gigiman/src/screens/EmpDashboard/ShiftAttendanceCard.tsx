@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, StyleSheet, Text, View } from 'react-native';
 import { useIsFocused } from '@react-navigation/native';
 import type { AttendanceAction, AttendanceRecord } from '@/api/shiftAttendance.api';
+import { updateActiveStatus } from '@/api/activeStatus';
 import AttendanceDetails from '@/components/AttendanceDetails';
 import AppButton from '@/components/ui/AppButton';
 import { Card } from '@/components/ui/Card';
@@ -25,7 +26,7 @@ export default function ShiftAttendanceCard({ onMyShifts, children }: { onMyShif
     (istDate(start) === istDate(end) ? '' : ' ' + t('nextDay'));
   const { records, loading, disabled, error, feedback, feedbackKey, pending, needsReview, refresh, reload, submit } = useShiftAttendance();
   const { operationalAvailability } = useProviderBooking();
-  const { mode, availability, refresh: refreshAvailability, setWindows } = operationalAvailability;
+  const { mode, availability, refresh: refreshAvailability, update: updateAvailability, setWindows } = operationalAvailability;
   const isFocused = useIsFocused();
   const [, updateClock] = useState(0);
   const confirming = useRef(false);
@@ -81,6 +82,18 @@ export default function ShiftAttendanceCard({ onMyShifts, children }: { onMyShif
     const send = async () => {
       await submit(target, action);
       if (mode !== 'legacy') await refreshAvailability();
+      const recorded = await submit(current, action);
+      if (mode !== 'legacy') {
+        const nextAvailability = await refreshAvailability();
+        if (action === 'check-out' && recorded && (nextAvailability?.onlineIntent ?? availability?.onlineIntent)) {
+          await updateAvailability(false);
+          try {
+            await updateActiveStatus(false, 8000);
+          } catch {
+            // Keep V2 onlineIntent authoritative if active-status fails
+          }
+        }
+      }
     };
     if (action === 'check-out' && (expiredRecovery || Date.now() < effectiveEndMs(target))) {
       confirming.current = true;

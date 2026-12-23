@@ -1,6 +1,6 @@
 // src/utils/location.ts
 import * as Location from "expo-location";
-import { Platform } from "react-native";
+import { Linking, Platform } from "react-native";
 
 export interface Coordinates {
   latitude: number;
@@ -106,23 +106,27 @@ export const parseCoordinates = (input: any): Coordinates | null => {
   }
 
   // 2. String representation check (e.g. "Coordinates: 13.0827, 80.2707" or "13.0827,80.2707")
+  // Only parse strings that consist strictly of a coordinate pair so street addresses
+  // like "Flat/House 15A, Street 15a, 620003" are never misread as lat/lng (15, 15).
   if (typeof input === "string") {
     const clean = input.replace(/Coordinates:\s*/i, "").trim();
-    const parts = clean.split(/[,\s]+/).map((p) => parseFloat(p)).filter((n) => !isNaN(n));
-    if (parts.length >= 2) {
-      const first = parts[0];
-      const second = parts[1];
-      if (first > 50 && second <= 40) {
-        return { latitude: second, longitude: first };
-      } else if (first <= 40 && second > 50) {
-        return { latitude: first, longitude: second };
-      } else if (Math.abs(first) > 90) {
-        return { latitude: second, longitude: first };
-      } else if (Math.abs(second) > 90) {
-        return { latitude: first, longitude: second };
-      } else {
-        // For text strings "lat, lng", standard convention is Latitude first
-        return { latitude: first, longitude: second };
+    const coordMatch = clean.match(/^([-+]?\d+(?:\.\d+)?)(?:\s*,\s*|\s+)([-+]?\d+(?:\.\d+)?)$/);
+    if (coordMatch) {
+      const first = parseFloat(coordMatch[1]);
+      const second = parseFloat(coordMatch[2]);
+      if (isValidCoordinate(first, second)) {
+        if (first > 50 && second <= 40) {
+          return { latitude: second, longitude: first };
+        } else if (first <= 40 && second > 50) {
+          return { latitude: first, longitude: second };
+        } else if (Math.abs(first) > 90) {
+          return { latitude: second, longitude: first };
+        } else if (Math.abs(second) > 90) {
+          return { latitude: first, longitude: second };
+        } else {
+          // For text strings "lat, lng", standard convention is Latitude first
+          return { latitude: first, longitude: second };
+        }
       }
     }
   }
@@ -176,6 +180,52 @@ export const getDirectionsUrl = (
     return `maps:0,0?daddr=${destStr}`;
   }
   return `https://www.google.com/maps/dir/?api=1&destination=${destStr}`;
+};
+
+/**
+ * Builds a Google Maps URL sharing destination (and optional origin) lat/lng coordinates.
+ */
+export const getGoogleMapsUrl = (
+  destination: Coordinates,
+  origin?: Coordinates | null
+): string => {
+  const destStr = `${destination.latitude},${destination.longitude}`;
+  const originParam =
+    origin && isValidCoordinate(origin.latitude, origin.longitude)
+      ? `&origin=${origin.latitude},${origin.longitude}`
+      : "";
+  return `https://www.google.com/maps/dir/?api=1${originParam}&destination=${destStr}&travelmode=driving`;
+};
+
+/**
+ * Opens Google Maps with the target latitude and longitude (or falls back to address search).
+ */
+export const openGoogleMaps = async (
+  destination?: Coordinates | null,
+  origin?: Coordinates | null,
+  fallbackAddress?: string
+): Promise<boolean> => {
+  if (destination && isValidCoordinate(destination.latitude, destination.longitude)) {
+    const url = getGoogleMapsUrl(destination, origin);
+    try {
+      await Linking.openURL(url);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  if (fallbackAddress && fallbackAddress !== "-" && fallbackAddress !== "Customer Location") {
+    const url = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(fallbackAddress)}`;
+    try {
+      await Linking.openURL(url);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  return false;
 };
 
 export const getCurrentLocation = async () => {

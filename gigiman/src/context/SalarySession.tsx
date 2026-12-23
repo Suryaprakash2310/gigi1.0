@@ -26,9 +26,12 @@ function AuthenticatedSalarySession({ children, session }: { children: React.Rea
   const lastRead = useRef(0);
   const lastInvalidation = useRef(0);
   const hasRequested = useRef(false);
+  const pendingFocusRefresh = useRef(false);
 
   const refresh = useCallback((force = false) => {
-    if (reading.current || (!force && Date.now() - lastRead.current < 30_000)) return;
+    const bypassCache = force || pendingFocusRefresh.current;
+    if (reading.current || (!bypassCache && Date.now() - lastRead.current < 30_000)) return;
+    if (!force) pendingFocusRefresh.current = false;
     hasRequested.current = true;
     const controller = new AbortController();
     reading.current = controller;
@@ -48,6 +51,8 @@ function AuthenticatedSalarySession({ children, session }: { children: React.Rea
   const invalidate = useCallback(() => {
     if (!hasRequested.current || Date.now() - lastInvalidation.current < 1500) return;
     lastInvalidation.current = Date.now();
+    lastRead.current = 0;
+    pendingFocusRefresh.current = true;
     reading.current?.abort();
     reading.current = null;
     setRevision(value => value + 1);

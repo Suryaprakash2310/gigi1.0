@@ -128,7 +128,7 @@ export default function BookingSocketListener() {
 
             addBookingRequest({
                 id,
-                name: payload.user?.name,
+                name: payload.user?.name || payload.user?.fullname || payload.userName || payload.name || "",
                 work: payload.service,
                 serviceCategoryName: payload.service,
                 cost: payload.totalPrice,
@@ -140,6 +140,19 @@ export default function BookingSocketListener() {
                 createdAt: payload.createdAt,
                 expiresAt,
                 offerToken,
+                servicerName: payload.servicerName || payload.servicer?.fullname || payload.servicer?.name,
+                durationInMinutes: payload.durationInMinutes ?? payload.duration,
+                hours: payload.hours ?? payload.hrs ?? payload.durationHours,
+                timeSlot: payload.timeSlot ?? payload.slot,
+                phoneNo: payload.user?.phoneNo || payload.user?.phone || payload.user?.phoneNumber || payload.user?.phoneMasked || payload.userPhone || payload.phoneNo || payload.phone,
+                distance: typeof payload.distance === "string" ? payload.distance : undefined,
+                distanceMeters: typeof payload.distanceMeters === "number"
+                    ? payload.distanceMeters
+                    : typeof payload.distanceKm === "number"
+                        ? payload.distanceKm * 1000
+                        : typeof payload.distance === "number"
+                            ? payload.distance * 1000
+                            : undefined,
             });
 
             await playBookingSound();
@@ -163,7 +176,7 @@ export default function BookingSocketListener() {
 
             addBookingRequest({
                 id: payload.bookingId,
-                name: payload.user?.name,
+                name: payload.user?.name || payload.user?.fullname || payload.userName || payload.name || "",
                 work: payload.service,
                 serviceCategoryName: payload.service,
                 address: payload.address,
@@ -177,6 +190,19 @@ export default function BookingSocketListener() {
                 scheduleDateTime: payload.scheduleDateTime,
                 createdAt: payload.createdAt,
                 expiresAt: Date.now() + 50000,
+                servicerName: payload.servicerName || payload.servicer?.fullname || payload.servicer?.name,
+                durationInMinutes: payload.durationInMinutes ?? payload.duration,
+                hours: payload.hours ?? payload.hrs ?? payload.durationHours,
+                timeSlot: payload.timeSlot ?? payload.slot,
+                phoneNo: payload.user?.phoneNo || payload.user?.phone || payload.user?.phoneNumber || payload.user?.phoneMasked || payload.userPhone || payload.phoneNo || payload.phone,
+                distance: typeof payload.distance === "string" ? payload.distance : undefined,
+                distanceMeters: typeof payload.distanceMeters === "number"
+                    ? payload.distanceMeters
+                    : typeof payload.distanceKm === "number"
+                        ? payload.distanceKm * 1000
+                        : typeof payload.distance === "number"
+                            ? payload.distance * 1000
+                            : undefined,
             });
 
             await playBookingSound();

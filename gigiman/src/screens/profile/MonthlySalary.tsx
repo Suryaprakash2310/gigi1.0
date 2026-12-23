@@ -46,7 +46,9 @@ const publicReasons: Record<string, string> = {
 };
 
 function useMonthlyRead<T>(read: (date: string, session: string, signal: AbortSignal) => Promise<T>,
-  date: string, session: string, revision: string, enabled: boolean) {
+  date: string, session: string, revision: string, enabled: boolean): {
+    data?: T; error?: SalaryError; loading: boolean; retry: () => void;
+  } {
   const focused = useIsFocused();
   const [attempt, setAttempt] = useState(0);
   const [reading, setReading] = useState(false);
@@ -81,7 +83,12 @@ function useMonthlyRead<T>(read: (date: string, session: string, signal: AbortSi
     return () => controller.abort();
   }, [read, date, session, key, enabled, focused]);
   const selected = !reading && result?.key === key ? result : undefined;
-  return { ...selected, loading: enabled && !selected, retry: () => setAttempt(value => value + 1) };
+  return {
+    data: selected?.data,
+    error: selected?.error,
+    loading: enabled && !selected,
+    retry: () => setAttempt(value => value + 1),
+  };
 }
 
 function Metric({ name, value }: { name: string; value: string | number | null | undefined }) {
@@ -283,6 +290,7 @@ export default function MonthlySalary({ today, session, revision, language = 'en
     {row && <>
       <View style={styles.row}>
         <Metric name="Posted service earnings" value={paiseLabel(row.postedServiceEarningsPaise)} />
+        <Metric name="Monthly guarantee" value={paiseLabel(guarantee?.configuredMonthlyGuaranteePaise)} />
         <Metric name="Eligible minimum guarantee" value={paiseLabel(guarantee?.proratedGuaranteePaise)} />
         <Metric name="Guarantee top-up" value={paiseLabel(row.guaranteeTopUpPaise)} />
         <Metric name="Estimated incentives" value={paiseLabel(row.incentivePaise)} />
@@ -335,6 +343,7 @@ export default function MonthlySalary({ today, session, revision, language = 'en
             <View style={styles.row}>
               <Metric name="Verified service" value={minutesLabel(monthStatement.data.verifiedServiceMinutes)} />
               <Metric name="Posted service earnings" value={paiseLabel(monthStatement.data.amounts.postedServiceEarningsPaise)} />
+              <Metric name="Monthly guarantee" value={paiseLabel(monthStatement.data.amounts.configuredMonthlyGuaranteePaise)} />
               <Metric name="Eligible guarantee" value={paiseLabel(monthStatement.data.amounts.proratedGuaranteePaise)} />
               <Metric name="Guarantee top-up" value={paiseLabel(monthStatement.data.amounts.guaranteeTopUpPaise)} />
               <Metric name="Incentives" value={paiseLabel(monthStatement.data.amounts.incentivePaise)} />

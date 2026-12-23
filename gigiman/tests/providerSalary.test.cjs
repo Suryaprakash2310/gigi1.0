@@ -552,6 +552,57 @@ test('salaryStatements validates S04-A approval fields, preserves backward compa
   assert.match(screenSource, /Net payable salary/);
   assert.match(screenSource, /Salary paid/);
   assert.match(screenSource, /Approved Gross \(Not Payable\)/);
+  assert.match(screenSource, /Monthly guarantee.*configuredMonthlyGuaranteePaise/s);
   assert.doesNotMatch(screenSource, /syntheticTransactionRef/);
   assert.doesNotMatch(screenSource, /Paid ₹/);
+});
+
+test('post-completion invalidation bypasses the 30s focus cache once on return to dashboard', async () => {
+  const socket = new EventEmitter();
+  const reads = [];
+  let dispose = () => {};
+  const react = {
+    createContext: value => ({ Provider: ({ children }) => children, _value: value }),
+    useContext: () => ({}),
+    useState: initial => [initial, () => {}],
+    useRef: initial => ({ current: initial }),
+    useCallback: callback => callback,
+    useMemo: callback => callback(),
+    useContext: () => ({ userToken: 'session', userRole: 'single_employee' }),
+    useEffect: callback => { dispose = callback(); },
+  };
+  const { SalarySession } = load('src/context/SalarySession.tsx', {
+    react,
+    'react/jsx-runtime': { jsx: (type, props, key) => ({ type, props, key }) },
+    'react-native': { AppState: { addEventListener: () => ({ remove() {} }) } },
+    '@react-navigation/native': {},
+    '@/api/salary.api': { salarySummary: (session, signal) => new Promise(resolve => reads.push({ session, signal, resolve })) },
+    '@/socket/socket': { socket },
+    './AuthContext': {},
+    '@/utils/enums/CommonEnum': { UserRole: { SINGLE_EMPLOYEE: 'single_employee' } },
+  });
+  const session = SalarySession({ children: null });
+  const { refresh, invalidate } = session.type(session.props).props.value;
+
+  refresh();
+  assert.equal(reads.length, 1);
+  reads[0].resolve(summary);
+  await new Promise(resolve => setImmediate(resolve));
+
+  invalidate();
+  assert.equal(reads.length, 2);
+  reads[1].resolve(summary);
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Subsequent focus refresh() without force should bypass the 30s cache once after invalidation.
+  refresh();
+  assert.equal(reads.length, 3);
+  reads[2].resolve(summary);
+  await new Promise(resolve => setImmediate(resolve));
+
+  // A further unforced refresh() within 30s is once again coalesced by the cache.
+  refresh();
+  assert.equal(reads.length, 3);
+
+  dispose();
 });

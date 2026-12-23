@@ -100,9 +100,9 @@ export function useShiftAttendance(enabled = true) {
     }
   };
 
-  const submit = async (before: AttendanceRecord, action: AttendanceAction) => {
+  const submit = async (before: AttendanceRecord, action: AttendanceAction): Promise<AttendanceRecord | undefined> => {
     if (actionLock.current || !focused.current || loading || disabled || error || needsReview ||
-        !latestRecords.current.includes(before)) return;
+        !latestRecords.current.includes(before)) return undefined;
     actionLock.current = true;
     const operation = ++actionVersion.current;
     setPending(action);
@@ -113,7 +113,7 @@ export function useShiftAttendance(enabled = true) {
     setLoading(false);
     try {
       const next = await shiftAttendanceApi.record(before.reservationId, action);
-      if (version !== epoch.current) return;
+      if (version !== epoch.current) return undefined;
       latestRecords.current = latestRecords.current.map(item => item.reservationId === next.reservationId ? next : item);
       setRecords(latestRecords.current);
       if (action === 'check-out' && isRecoveredRecord(next)) {
@@ -122,16 +122,16 @@ export function useShiftAttendance(enabled = true) {
       }
       await refresh(true, true);
     } catch (cause) {
-      if (version !== epoch.current) return;
+      if (version !== epoch.current) return undefined;
       const failure = describeAttendanceError(cause);
       if (failure.disabled) {
         latestRecords.current = [];
         setRecords([]);
         setDisabled(true);
-        return;
+        return undefined;
       }
       const latest = await refresh(true);
-      if (operation !== actionVersion.current) return;
+      if (operation !== actionVersion.current) return undefined;
       const actual = latest?.find(item => item.reservationId === before.reservationId);
       if (failure.uncertain) {
         const confirmed = !!actual && attendanceActionRecorded(before, actual, action);
@@ -148,6 +148,7 @@ export function useShiftAttendance(enabled = true) {
         setFeedback(failure.message);
         setFeedbackKey(failure.expired ? 'attendanceExpiredErr' : failure.messageKey);
       }
+      return undefined;
     } finally {
       if (operation === actionVersion.current) {
         actionLock.current = false;

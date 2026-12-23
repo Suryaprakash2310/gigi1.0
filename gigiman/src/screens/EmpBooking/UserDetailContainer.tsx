@@ -1,8 +1,7 @@
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, Linking, Platform } from 'react-native';
-import { Ionicons, Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { theme } from '../../theme/theme';
-import { parseCoordinates, getDirectionsUrl } from '@/utils/location';
+import { View, Text, StyleSheet, TouchableOpacity, Alert } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { openGoogleMaps, parseCoordinates } from '@/utils/location';
 
 interface UserDetailContainerProps {
   name: string;
@@ -14,6 +13,7 @@ interface UserDetailContainerProps {
   employeeCount: string;
   address: string;
   coordinates?: any;
+  originCoordinates?: any;
   serviceTime?: string;
   bookingNumber?: string;
   bookingStatus?: string;
@@ -31,6 +31,7 @@ export const UserDetailContainer = ({
   employeeCount,
   address,
   coordinates,
+  originCoordinates,
   serviceTime,
   bookingNumber,
   bookingStatus = "Confirmed",
@@ -40,20 +41,12 @@ export const UserDetailContainer = ({
 
   const openAddressInMap = () => {
     const coords = coordinates ? parseCoordinates(coordinates) : (address ? parseCoordinates(address) : null);
-    if (coords) {
-      const url = getDirectionsUrl(coords);
-      Linking.openURL(url).catch(() => {
-        const fallbackUrl = `https://www.google.com/maps/dir/?api=1&destination=${coords.latitude},${coords.longitude}`;
-        Linking.openURL(fallbackUrl);
-      });
-    } else if (address && address !== '-' && address !== 'Customer Location') {
-      const encoded = encodeURIComponent(address);
-      const url = Platform.select({
-        ios: `maps:0,0?q=${encoded}`,
-        android: `https://www.google.com/maps/search/?api=1&query=${encoded}`,
-      });
-      if (url) Linking.openURL(url).catch(() => {});
-    }
+    const origin = originCoordinates ? parseCoordinates(originCoordinates) : null;
+    void openGoogleMaps(coords, origin, address).then((opened) => {
+      if (!opened) {
+        Alert.alert("Location Unavailable", "Customer coordinates are not available for Google Maps.");
+      }
+    });
   };
 
   return (
@@ -75,7 +68,7 @@ export const UserDetailContainer = ({
       {/* Customer Information Card */}
       <View style={styles.customerCard}>
         <View style={styles.avatarCircle}>
-          <Ionicons name="person" size={24} color="#0D9488" />
+          <Ionicons name="person" size={24} color="#075331" />
         </View>
 
         <View style={styles.customerDetails}>
@@ -85,26 +78,37 @@ export const UserDetailContainer = ({
             onPress={openAddressInMap}
             activeOpacity={0.7}
           >
-            <Ionicons name="location-sharp" size={13} color="#0D9488" style={{ marginRight: 3, marginTop: 1 }} />
-            <Text style={[styles.customerLocationText, { color: '#0D9488', fontWeight: '500' }]} numberOfLines={1}>
+            <Ionicons name="location-sharp" size={13} color="#075331" style={{ marginRight: 3, marginTop: 1 }} />
+            <Text style={[styles.customerLocationText, { color: '#075331', fontWeight: '500' }]} numberOfLines={1}>
               {address && address !== '-' ? address : 'Customer Location'}
             </Text>
           </TouchableOpacity>
         </View>
 
-        {onCallPress && (
+        <View style={styles.customerActions}>
           <TouchableOpacity
-            style={[styles.callCustomerBtn, isCalling && { opacity: 0.6 }]}
-            onPress={onCallPress}
+            style={styles.goMapBtn}
+            onPress={openAddressInMap}
             activeOpacity={0.8}
-            disabled={isCalling}
           >
-            <Ionicons name="call" size={16} color="#fff" style={{ marginRight: 6 }} />
-            <Text style={styles.callCustomerBtnText}>
-              {isCalling ? "Calling..." : "Call\nCustomer"}
-            </Text>
+            <Ionicons name="navigate" size={16} color="#fff" style={{ marginRight: 4 }} />
+            <Text style={styles.goMapBtnText}>Go</Text>
           </TouchableOpacity>
-        )}
+
+          {onCallPress && (
+            <TouchableOpacity
+              style={[styles.callCustomerBtn, isCalling && { opacity: 0.6 }]}
+              onPress={onCallPress}
+              activeOpacity={0.8}
+              disabled={isCalling}
+            >
+              <Ionicons name="call" size={16} color="#fff" style={{ marginRight: 6 }} />
+              <Text style={styles.callCustomerBtnText}>
+                {isCalling ? "Calling..." : "Call\nCustomer"}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
       {/* Detail Rows (Clean & Minimalist like Screenshot) */}
@@ -175,8 +179,8 @@ export const UserDetailContainer = ({
           activeOpacity={0.7}
         >
           <View style={[styles.detailLeft, { alignSelf: 'flex-start', marginTop: 2 }]}>
-            <Ionicons name="location-outline" size={18} color="#0D9488" style={styles.detailIcon} />
-            <Text style={[styles.detailLabel, { color: '#0D9488' }]}>Address</Text>
+            <Ionicons name="location-outline" size={18} color="#075331" style={styles.detailIcon} />
+            <Text style={[styles.detailLabel, { color: '#075331' }]}>Address</Text>
           </View>
           <View style={styles.addressRight}>
             <Text style={styles.addressText} numberOfLines={3}>
@@ -192,20 +196,13 @@ export const UserDetailContainer = ({
 const styles = StyleSheet.create({
   sheetCard: {
     backgroundColor: '#FFFFFF',
-    borderTopLeftRadius: 28,
-    borderTopRightRadius: 28,
-    borderRadius: 24,
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 20,
-    marginVertical: 10,
-    shadowColor: '#000',
-    shadowOpacity: 0.08,
-    shadowOffset: { width: 0, height: -3 },
-    shadowRadius: 10,
-    elevation: 4,
+    borderRadius: 18,
+    paddingHorizontal: 18,
+    paddingTop: 16,
+    paddingBottom: 18,
+    marginVertical: 8,
     borderWidth: 1,
-    borderColor: '#F1F5F9',
+    borderColor: '#E0E9E2',
   },
   dragHandleContainer: {
     alignItems: 'center',
@@ -224,10 +221,10 @@ const styles = StyleSheet.create({
     marginBottom: 16,
   },
   titleText: {
-    fontSize: 20,
-    fontWeight: '800',
-    color: '#0F172A',
-    letterSpacing: -0.3,
+    fontSize: 19,
+    fontWeight: '700',
+    color: '#033921',
+    letterSpacing: -0.2,
   },
   headerMetaRight: {
     flexDirection: 'row',
@@ -240,36 +237,38 @@ const styles = StyleSheet.create({
     color: '#64748B',
   },
   statusBadge: {
-    backgroundColor: '#ECFDF5',
+    backgroundColor: '#EDF6EE',
     paddingHorizontal: 10,
     paddingVertical: 4,
     borderRadius: 12,
     borderWidth: 1,
-    borderColor: '#A7F3D0',
+    borderColor: '#C5DEC9',
   },
   statusBadgeText: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#059669',
+    color: '#075331',
   },
   customerCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#F8FAFC',
-    borderRadius: 16,
+    backgroundColor: '#EDF6EE',
+    borderRadius: 14,
     padding: 12,
-    marginBottom: 18,
+    marginBottom: 16,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
+    borderColor: '#D6E8D9',
   },
   avatarCircle: {
     width: 46,
     height: 46,
     borderRadius: 23,
-    backgroundColor: '#CCFBF1',
+    backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
     marginRight: 12,
+    borderWidth: 1,
+    borderColor: '#C5DEC9',
   },
   customerDetails: {
     flex: 1,
@@ -277,7 +276,7 @@ const styles = StyleSheet.create({
   customerName: {
     fontSize: 16,
     fontWeight: '700',
-    color: '#0F172A',
+    color: '#033921',
     marginBottom: 3,
   },
   customerSubRow: {
@@ -286,22 +285,36 @@ const styles = StyleSheet.create({
   },
   customerLocationText: {
     fontSize: 12,
-    color: '#64748B',
+    color: '#405B4C',
     flexShrink: 1,
+  },
+  customerActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  goMapBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#1A3C2E',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+  },
+  goMapBtnText: {
+    color: '#FFFFFF',
+    fontSize: 13,
+    fontWeight: '700',
   },
   callCustomerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#0D9488',
+    backgroundColor: '#075331',
     paddingVertical: 8,
     paddingHorizontal: 12,
     borderRadius: 12,
-    shadowColor: '#0D9488',
-    shadowOpacity: 0.25,
-    shadowOffset: { width: 0, height: 2 },
-    shadowRadius: 4,
-    elevation: 2,
   },
   callCustomerBtnText: {
     color: '#FFFFFF',

@@ -106,6 +106,60 @@ export function getHaversineDistance(lat1: number, lon1: number, lat2: number, l
 }
 
 /**
+ * Computes compass bearing [0, 360) from (lat1, lng1) to (lat2, lng2)
+ */
+export function calculateBearing(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  if (lat1 === lat2 && lng1 === lng2) return 0;
+  const toRad = (deg: number) => (deg * Math.PI) / 180;
+  const toDeg = (rad: number) => (rad * 180) / Math.PI;
+  const phi1 = toRad(lat1);
+  const phi2 = toRad(lat2);
+  const dLambda = toRad(lng2 - lng1);
+  const y = Math.sin(dLambda) * Math.cos(phi2);
+  const x =
+    Math.cos(phi1) * Math.sin(phi2) -
+    Math.sin(phi1) * Math.cos(phi2) * Math.cos(dLambda);
+  return Math.round(((toDeg(Math.atan2(y, x)) + 360) % 360) * 10) / 10;
+}
+
+/**
+ * Decodes a Google-encoded polyline string into GeoJSON [lng, lat] pairs
+ */
+export function decodePolyline(encoded: string): [number, number][] {
+  if (!encoded || typeof encoded !== 'string') return [];
+  const coordinates: [number, number][] = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+
+  while (index < encoded.length) {
+    let shift = 0;
+    let result = 0;
+    let byte: number;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && index < encoded.length);
+    const dLat = result & 1 ? ~(result >> 1) : result >> 1;
+    lat += dLat;
+
+    shift = 0;
+    result = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && index < encoded.length);
+    const dLng = result & 1 ? ~(result >> 1) : result >> 1;
+    lng += dLng;
+
+    coordinates.push([lng / 1e5, lat / 1e5]);
+  }
+  return coordinates;
+}
+
+/**
  * Parses raw Mapbox Directions API response into RouteNavigationInfo
  */
 export function parseMapboxRoute(mapboxData: any): RouteNavigationInfo | null {

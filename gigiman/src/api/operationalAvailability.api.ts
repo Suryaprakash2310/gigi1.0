@@ -217,6 +217,33 @@ export function availabilityFailure(error: unknown): AvailabilityFailure {
   };
 }
 
+export function onlineIntentNotice(state: OperationalAvailability): { title: string; message: string } | null {
+  if (state.eligible) return null;
+  const code = state.eligibilityReason;
+  if (!state.currentReservationId || code === 'NO_CURRENT_RESERVATION') {
+    return {
+      title: 'Not in a shift',
+      message: 'You are not currently in an active shift. Check in to a reserved shift before turning Online intent ON.',
+    };
+  }
+  if (code === 'NO_VALID_ATTENDANCE') {
+    return {
+      title: 'Check-in required',
+      message: 'Check in to your reserved shift before turning Online intent ON.',
+    };
+  }
+  if (state.onBreak || code === 'ON_BREAK') {
+    return {
+      title: 'Shift on break',
+      message: 'Resume your shift before turning Online intent ON.',
+    };
+  }
+  return {
+    title: 'Online intent unavailable',
+    message: (code && reasons[code]) || 'You are not currently eligible to turn Online intent ON.',
+  };
+}
+
 export function availabilityReasons(state: OperationalAvailability) {
   const messages: string[] = [];
   if (!state.onlineIntent) messages.push('Online intent is off.');
