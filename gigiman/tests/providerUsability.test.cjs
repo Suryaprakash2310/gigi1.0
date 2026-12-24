@@ -350,6 +350,7 @@ test('expired Dec 13 shift on Dec 18 never appears as current shift and renders 
       '@/utils/shiftAttendance': shiftAttendanceUtils,
       '@/components/ui/AppButton': esm(({ title }) => React.createElement('button', null, title)),
       '@/components/ui/Card': { Card: ({ children }) => React.createElement('div', null, children) },
+      '@/api/activeStatus': { updateActiveStatus: async () => ({}) },
       '@/context/ProviderBookingContext': {
         useProviderBooking: () => ({
           operationalAvailability: {

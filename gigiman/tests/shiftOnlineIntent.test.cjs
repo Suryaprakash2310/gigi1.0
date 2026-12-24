@@ -89,7 +89,7 @@ test('EmpDashboard informs user instead of calling updateAvailability when toggl
   const source = readFileSync('src/screens/EmpDashboard/index.tsx', 'utf8');
   assert.match(
     source,
-    /if \(usesV2\) \{\s*if \(value && availability\) \{\s*const notice = onlineIntentNotice\(availability\);\s*if \(notice\) \{\s*Alert\.alert\(notice\.title, notice\.message\);\s*return;\s*\}\s*\}\s*await updateAvailability\(value\);/,
+    /if \(usesV2\) \{\s*const result = await updateAvailability\(value\);\s*if \(!result\?\.ok\) \{\s*if \(result\?\.failure && !result\.failure\.disabled\) \{\s*setAvailabilityAlert\(result\.failure\);\s*\}\s*return;\s*\}/,
   );
 });
 
