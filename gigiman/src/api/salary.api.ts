@@ -356,6 +356,14 @@ export type ProviderPayrollStatement = {
   postApprovalDiscrepancy?: boolean;
   discrepancyReasons?: string[];
   syntheticSettlementStatus?: string;
+  manualSettlement?: {
+    state: 'PAYABLE' | 'PARTIALLY_PAID' | 'PAID';
+    paymentStatus: 'UNPAID' | 'PARTIALLY_PAID' | 'PAID';
+    finalPayablePaise: Quantity;
+    paidAmountPaise: Quantity;
+    remainingBalancePaise: Quantity;
+    lastPaymentAt: string | null;
+  } | null;
 };
 
 const statementAmountKeys = [
@@ -379,6 +387,14 @@ function isStatementDto(value: unknown): value is ProviderPayrollStatement {
   if (value.postApprovalDiscrepancy !== undefined && typeof value.postApprovalDiscrepancy !== 'boolean') return false;
   if (value.discrepancyReasons !== undefined && (!Array.isArray(value.discrepancyReasons) || !value.discrepancyReasons.every(r => typeof r === 'string'))) return false;
   if (value.syntheticSettlementStatus !== undefined && typeof value.syntheticSettlementStatus !== 'string') return false;
+  if (value.manualSettlement !== undefined && value.manualSettlement !== null) {
+    const ms = value.manualSettlement;
+    if (!object(ms)) return false;
+    if (!['PAYABLE', 'PARTIALLY_PAID', 'PAID'].includes(String(ms.state))) return false;
+    if (!['UNPAID', 'PARTIALLY_PAID', 'PAID'].includes(String(ms.paymentStatus))) return false;
+    if (!quantity(ms.finalPayablePaise) || !quantity(ms.paidAmountPaise) || !quantity(ms.remainingBalancePaise)) return false;
+    if (ms.lastPaymentAt !== null && (typeof ms.lastPaymentAt !== 'string' || !Number.isFinite(Date.parse(ms.lastPaymentAt)))) return false;
+  }
   return true;
 }
 

@@ -238,9 +238,11 @@ export function onlineIntentNotice(state: OperationalAvailability): { title: str
       message: 'Resume your shift before turning Online intent ON.',
     };
   }
+  const resolvedCode = code ? classifyAvailabilityError(code) : null;
   return {
     title: 'Online intent unavailable',
-    message: (code && reasons[code]) || 'You are not currently eligible to turn Online intent ON.',
+    message: (resolvedCode && resolvedCode !== 'UNKNOWN' && fallbackMessages[resolvedCode]) ||
+      'You are not currently eligible to turn Online intent ON.',
   };
 }
 

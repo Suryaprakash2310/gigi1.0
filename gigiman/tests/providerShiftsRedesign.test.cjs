@@ -715,17 +715,7 @@ test('MyShiftsScreen full interactive booking, duplicate-tap guard, error handli
     '@/screens/EmpDashboard/dashboardState': dashboardState,
     './ShiftManagementScreen': esm(() => React.createElement('div', null, 'LegacyShiftManagement')),
   };
-  const reducedMod = load('hooks/useReducedMotion.ts', baseDeps);
-  baseDeps['@/hooks/useReducedMotion'] = reducedMod;
-  const availMod = load('components/shifts/AvailableShiftCard.tsx', baseDeps);
-  baseDeps['./AvailableShiftCard'] = availMod;
-  baseDeps['@/components/shifts/AvailableShiftCard'] = availMod;
-  baseDeps['@/components/shifts/ShiftBookingModal'] = load('components/shifts/ShiftBookingModal.tsx', baseDeps);
-  baseDeps['@/components/shifts/ReservationCard'] = load('components/shifts/ReservationCard.tsx', baseDeps);
-  baseDeps['@/components/shifts/ShiftSkeleton'] = load('components/shifts/ShiftSkeleton.tsx', baseDeps);
-  baseDeps['@/components/AttendanceDetails'] = esm(load('components/AttendanceDetails.tsx', baseDeps).default);
-
-  const { default: ShiftEntryScreen } = load('screens/profile/MyShiftsScreen.tsx', baseDeps, {
+  const dateGlobals = {
     Date: Object.assign(function (...args) { return new Date(...args); }, {
       now: () => fixedNow,
       parse: Date.parse,
@@ -733,7 +723,18 @@ test('MyShiftsScreen full interactive booking, duplicate-tap guard, error handli
     }),
     setTimeout: () => 0,
     clearTimeout: () => {},
-  });
+  };
+  const reducedMod = load('hooks/useReducedMotion.ts', baseDeps);
+  baseDeps['@/hooks/useReducedMotion'] = reducedMod;
+  const availMod = load('components/shifts/AvailableShiftCard.tsx', baseDeps, dateGlobals);
+  baseDeps['./AvailableShiftCard'] = availMod;
+  baseDeps['@/components/shifts/AvailableShiftCard'] = availMod;
+  baseDeps['@/components/shifts/ShiftBookingModal'] = load('components/shifts/ShiftBookingModal.tsx', baseDeps, dateGlobals);
+  baseDeps['@/components/shifts/ReservationCard'] = load('components/shifts/ReservationCard.tsx', baseDeps, dateGlobals);
+  baseDeps['@/components/shifts/ShiftSkeleton'] = load('components/shifts/ShiftSkeleton.tsx', baseDeps);
+  baseDeps['@/components/AttendanceDetails'] = esm(load('components/AttendanceDetails.tsx', baseDeps).default);
+
+  const { default: ShiftEntryScreen } = load('screens/profile/MyShiftsScreen.tsx', baseDeps, dateGlobals);
   const nav = { canGoBack: () => true, goBack: () => {}, getState: () => ({ type: 'tab' }) };
 
   // 1. Initial load shows loading skeleton, then focus effect fetches snapshot

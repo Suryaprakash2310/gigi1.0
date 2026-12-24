@@ -352,18 +352,63 @@ export default function MonthlySalary({ today, session, revision, language = 'en
               <Metric name="Draft gross salary" value={paiseLabel(monthStatement.data.amounts.draftGrossSalaryPaise)} />
               {monthStatement.data.approvalStatus && (
                 <Metric name="Approval status" value={
-                  monthStatement.data.approvalStatus === 'APPROVED' ? 'Approved Gross (Not Payable)'
-                  : monthStatement.data.approvalStatus === 'PENDING_APPROVAL' ? 'Pending Approval'
-                  : monthStatement.data.approvalStatus === 'REJECTED' ? 'Returned for Review'
-                  : 'Draft (Not Submitted)'
+                  monthStatement.data.manualSettlement
+                    ? (monthStatement.data.manualSettlement.paymentStatus === 'PAID'
+                        ? 'Approved & Paid'
+                        : monthStatement.data.manualSettlement.paymentStatus === 'PARTIALLY_PAID'
+                          ? 'Approved · Partially Paid'
+                          : 'Approved & Payable')
+                    : monthStatement.data.approvalStatus === 'APPROVED' ? 'Approved Gross (Not Payable)'
+                    : monthStatement.data.approvalStatus === 'PENDING_APPROVAL' ? 'Pending Approval'
+                    : monthStatement.data.approvalStatus === 'REJECTED' ? 'Returned for Review'
+                    : 'Draft (Not Submitted)'
                 } />
               )}
               {monthStatement.data.approvedGrossSalaryPaise !== undefined && monthStatement.data.approvedGrossSalaryPaise !== null && (
                 <Metric name="Approved gross salary" value={paiseLabel(monthStatement.data.approvedGrossSalaryPaise)} />
               )}
-              <Metric name="Net payable salary" value="Unavailable (Not yet enabled)" />
-              <Metric name="Salary paid" value="Unavailable" />
+              <Metric
+                name={monthStatement.data.manualSettlement ? 'Final payable salary' : 'Net payable salary'}
+                value={monthStatement.data.manualSettlement
+                  ? paiseLabel(monthStatement.data.manualSettlement.finalPayablePaise)
+                  : 'Unavailable (Not yet enabled)'}
+              />
+              {monthStatement.data.manualSettlement && (
+                <Metric
+                  name="Payment status"
+                  value={
+                    monthStatement.data.manualSettlement.paymentStatus === 'PAID'
+                      ? 'Paid'
+                      : monthStatement.data.manualSettlement.paymentStatus === 'PARTIALLY_PAID'
+                        ? 'Partially Paid'
+                        : 'Unpaid (Awaiting Bank Transfer)'
+                  }
+                />
+              )}
+              <Metric
+                name="Salary paid"
+                value={monthStatement.data.manualSettlement
+                  ? paiseLabel(monthStatement.data.manualSettlement.paidAmountPaise)
+                  : 'Unavailable'}
+              />
+              {monthStatement.data.manualSettlement && (
+                <Metric
+                  name="Remaining balance"
+                  value={paiseLabel(monthStatement.data.manualSettlement.remainingBalancePaise)}
+                />
+              )}
+              {monthStatement.data.manualSettlement?.lastPaymentAt && (
+                <Metric
+                  name="Last payment date"
+                  value={localDate(monthStatement.data.manualSettlement.lastPaymentAt, language)}
+                />
+              )}
             </View>
+            {monthStatement.data.manualSettlement && (
+              <Text style={styles.mutedText}>
+                Salaries are paid manually via company bank transfer or UPI after monthly approval.
+              </Text>
+            )}
             {monthStatement.data.postApprovalDiscrepancy && (
               <Text style={styles.body}>
                 Post-approval discrepancy under review{monthStatement.data.discrepancyReasons?.length ? `: ${monthStatement.data.discrepancyReasons.map(label).join(', ')}` : '.'}

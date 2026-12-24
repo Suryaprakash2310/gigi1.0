@@ -550,11 +550,136 @@ test('salaryStatements validates S04-A approval fields, preserves backward compa
 
   const screenSource = source('src/screens/profile/MonthlySalary.tsx');
   assert.match(screenSource, /Net payable salary/);
+  assert.match(screenSource, /Final payable salary/);
   assert.match(screenSource, /Salary paid/);
+  assert.match(screenSource, /Remaining balance/);
   assert.match(screenSource, /Approved Gross \(Not Payable\)/);
   assert.match(screenSource, /Monthly guarantee.*configuredMonthlyGuaranteePaise/s);
   assert.doesNotMatch(screenSource, /syntheticTransactionRef/);
   assert.doesNotMatch(screenSource, /Paid ₹/);
+});
+
+test('salaryStatements and salaryStatementByMonth validate read-only manualSettlement balances and reject malformed payloads', async () => {
+  const baseStatement = {
+    periodKey: '2026-11',
+    state: 'COMPLETE_SHADOW_DRAFT',
+    stale: false,
+    staleReasons: [],
+    revision: 2,
+    generatedAt: '2026-12-01T10:00:00.000Z',
+    payable: false,
+    netPayableImplemented: false,
+    verifiedServiceMinutes: 2400,
+    amounts: {
+      currency: 'INR',
+      configuredMonthlyGuaranteePaise: 1000000,
+      proratedGuaranteePaise: 1000000,
+      postedServiceEarningsPaise: 1560000,
+      baseSalaryPaise: 1560000,
+      guaranteeTopUpPaise: 0,
+      incentivePaise: 200000,
+      approvedAllowancesPaise: 30000,
+      authorizedAdditionalEarningsPaise: 0,
+      draftGrossSalaryPaise: 1790000,
+      statutoryDeductionsPaise: null,
+      netPayablePaise: null,
+    },
+    completeness: {
+      state: 'COMPLETE',
+      monthClosed: true,
+      provisional: false,
+      blockingReasons: [],
+      pendingPostingMinutes: 0,
+      pendingAllowanceCount: 0,
+      pendingAdjustmentCount: 0,
+    },
+    allowancesSummary: [],
+    adjustmentsSummary: [],
+    approvalStatus: 'APPROVED',
+    approvedGrossSalaryPaise: 1790000,
+  };
+
+  const { client, api } = fixture();
+
+  // Accepts manualSettlement: null, UNPAID, PARTIALLY_PAID, and PAID
+  client.data = {
+    statements: [
+      { ...baseStatement, periodKey: '2026-08', manualSettlement: null },
+      {
+        ...baseStatement,
+        periodKey: '2026-09',
+        manualSettlement: {
+          state: 'PAYABLE',
+          paymentStatus: 'UNPAID',
+          finalPayablePaise: 1790000,
+          paidAmountPaise: 0,
+          remainingBalancePaise: 1790000,
+          lastPaymentAt: null,
+        },
+      },
+      {
+        ...baseStatement,
+        periodKey: '2026-10',
+        manualSettlement: {
+          state: 'PARTIALLY_PAID',
+          paymentStatus: 'PARTIALLY_PAID',
+          finalPayablePaise: 1790000,
+          paidAmountPaise: 1000000,
+          remainingBalancePaise: 790000,
+          lastPaymentAt: '2026-11-05T10:30:00.000Z',
+        },
+      },
+      {
+        ...baseStatement,
+        periodKey: '2026-11',
+        manualSettlement: {
+          state: 'PAID',
+          paymentStatus: 'PAID',
+          finalPayablePaise: 1790000,
+          paidAmountPaise: 1790000,
+          remainingBalancePaise: 0,
+          lastPaymentAt: '2026-12-05T20:00:00.000Z',
+        },
+      },
+    ],
+  };
+
+  const list = await api.salaryStatements('sess-1', new AbortController().signal);
+  assert.equal(list.length, 4);
+  assert.equal(list[0].manualSettlement, null);
+  assert.equal(list[1].manualSettlement.paymentStatus, 'UNPAID');
+  assert.equal(list[1].manualSettlement.paidAmountPaise, 0);
+  assert.equal(list[2].manualSettlement.paymentStatus, 'PARTIALLY_PAID');
+  assert.equal(list[2].manualSettlement.remainingBalancePaise, 790000);
+  assert.equal(list[3].manualSettlement.paymentStatus, 'PAID');
+  assert.equal(list[3].manualSettlement.remainingBalancePaise, 0);
+
+  client.data = {
+    ...baseStatement,
+    manualSettlement: {
+      state: 'PAID',
+      paymentStatus: 'PAID',
+      finalPayablePaise: 1790000,
+      paidAmountPaise: 1790000,
+      remainingBalancePaise: 0,
+      lastPaymentAt: '2026-12-05T20:00:00.000Z',
+    },
+  };
+  const single = await api.salaryStatementByMonth('2026-11', 'sess-1', new AbortController().signal);
+  assert.equal(single.manualSettlement.finalPayablePaise, 1790000);
+
+  // Rejects malformed manualSettlement payloads
+  const invalidPayloads = [
+    { state: 'INVALID_STATE', paymentStatus: 'PAID', finalPayablePaise: 100, paidAmountPaise: 100, remainingBalancePaise: 0, lastPaymentAt: null },
+    { state: 'PAID', paymentStatus: 'INVALID_STATUS', finalPayablePaise: 100, paidAmountPaise: 100, remainingBalancePaise: 0, lastPaymentAt: null },
+    { state: 'PAID', paymentStatus: 'PAID', finalPayablePaise: -1, paidAmountPaise: 100, remainingBalancePaise: 0, lastPaymentAt: null },
+    { state: 'PAID', paymentStatus: 'PAID', finalPayablePaise: 100.5, paidAmountPaise: 100, remainingBalancePaise: 0, lastPaymentAt: null },
+    { state: 'PAID', paymentStatus: 'PAID', finalPayablePaise: 100, paidAmountPaise: 100, remainingBalancePaise: 0, lastPaymentAt: 'not-a-date' },
+  ];
+  for (const bad of invalidPayloads) {
+    client.data = { ...baseStatement, manualSettlement: bad };
+    await assert.rejects(() => api.salaryStatementByMonth('2026-11', 'sess-1', new AbortController().signal), /Invalid salary statement response/);
+  }
 });
 
 test('post-completion invalidation bypasses the 30s focus cache once on return to dashboard', async () => {

@@ -529,6 +529,7 @@ test('ShiftAttendanceCard stops break timer on expired session and allows later 
     '@/utils/shiftAttendance': shiftAttendanceUtils,
     '@/components/ui/AppButton': esm(({ title, disabled }) => React.createElement('button', { disabled }, title)),
     '@/components/ui/Card': { Card: ({ children }) => React.createElement('div', null, children) },
+    '@/api/activeStatus': { updateActiveStatus: async () => ({}) },
     '@/context/ProviderBookingContext': {
       useProviderBooking: () => ({
         operationalAvailability: {
