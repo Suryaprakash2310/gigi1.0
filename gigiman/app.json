@@ -2,14 +2,14 @@
   "expo": {
     "name": "Gigiman Partner",
     "slug": "gigiman-partner",
-    "version": "1.0.2",
+    "version": "1.0.3",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "splash": {
       "image": "./assets/splash.png",
       "resizeMode": "contain",
-      "backgroundColor": "#02492b"
+      "backgroundColor": "#024A2A"
     },
     "assetBundlePatterns": [
       "**/*"
@@ -24,7 +24,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/icons/logo.png",
-        "backgroundColor": "#02492b"
+        "backgroundColor": "#024A2A"
       },
       "package": "com.suryaprakash23.gigiman",
       "googleServicesFile": "./google-services.json"
